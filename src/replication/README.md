@@ -1,5 +1,5 @@
 # Réplication
 
-Ce dossier est réservé au futur moteur de précopie et de transfert incrémental. Le premier jalon livre l’inventaire. Une prochaine étape établira une image RAW depuis un instantané VSS d’un volume NTFS de données, puis vérifiera les deltas et la reprise en laboratoire.
+Le premier moteur de comparaison et d’application de blocs se trouve dans `internal/replication/`. Il utilise des fichiers RAW et des deltas locaux pour valider le cycle de capture en laboratoire. Les adaptateurs de transport et la reprise entre machines sont prévus pour une étape ultérieure.
 
-[Architecture de capture et de réplication](../../docs/architecture.md)
+[Tester la copie à chaud](../../docs/volume-copy.md) · [Architecture de capture et de réplication](../../docs/architecture.md)

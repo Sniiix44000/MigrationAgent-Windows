@@ -4,7 +4,7 @@ MigrationAgent-Windows est un agent Go conçu pour migrer un serveur physique Wi
 
 **Sources visées.** Windows Server **2016, 2019, 2022 et 2025, en x64**, sur serveur physique ou machine virtuelle. Proxmox VE est la première destination prévue pour le laboratoire. La collecte s’appuie sur des interfaces Windows et fonctionne sans accès à VMware, à Proxmox ou à un contrôleur externe.
 
-**MVP disponible.** Inventaire en lecture seule via PowerShell 5.1, CLI Go et API HTTP locale, avec un même schéma JSON versionné. La capture VSS, la réplication, la préparation de la VM et la bascule sont des travaux à venir.
+**MVP disponible.** Inventaire en lecture seule via PowerShell 5.1, CLI Go et API HTTP locale, avec un même schéma JSON versionné. Le prototype de copie à chaud capture aussi un volume NTFS de données via VSS, produit une image RAW et reconstruit une nouvelle image à partir d’un delta local. [Laboratoire de copie à chaud](docs/volume-copy.md)
 
 Le parcours visé s’inspire d’**OpenText Migrate** pour la synchronisation préalable et la bascule planifiée, et de **Veeam Agent for Microsoft Windows** pour la capture à chaud et la reconstruction d’un système complet. [OpenText Migrate](https://www.opentext.com/en/media/data-sheet/opentext-migrate-ds-en.pdf) · [Capture Veeam Agent](https://helpcenter.veeam.com/docs/agentforwindows/userguide/backup_hiw.html) · [Restauration système Veeam Agent](https://helpcenter.veeam.com/docs/agentforwindows/userguide/howto_baremetal_recovery.html)
 
@@ -49,9 +49,9 @@ Maintenir une seule instance applicative autorisée à écrire pendant la bascul
 | `cmd/migrationagent/` et `internal/api/` | Commandes de l’agent Go et API de lecture locale. | MVP disponible |
 | `src/inventory/` et `internal/inventory/` | Collecteur PowerShell, schéma JSON et adaptateur Go. | MVP disponible |
 | `src/agent/` et `src/vss/` | Contrats C++ pour une future couche Win32 et COM. | En-têtes de conception |
-| `internal/vss/` | Création et durée de vie des ensembles d’instantanés, contrôle des writers. | Interface Go |
-| `internal/blockreader/` | Lecture aléatoire en lecture seule à partir des chemins d’instantanés, avec contraintes d’alignement. | Interface Go |
-| `src/replication/` | Image de base, calcul des deltas et gestion des générations et points de reprise. | Prévu |
+| `internal/vss/` | Création et suppression des instantanés. | Un volume NTFS de données par capture, sans writers |
+| `internal/blockreader/` | Lecture alignée depuis un périphérique d’instantané Windows en lecture seule. | Disponible pour le prototype |
+| `internal/replication/` | Construction de l’image de base, calcul du delta et application vérifiée. | Disponible sur des fichiers locaux |
 | `internal/transport/` | Acheminement des blocs et du manifeste, contrôle d’intégrité et reprise réseau. | Prévu |
 | Récepteur et adaptateur de destination | Application des blocs à une image brute, puis préparation des disques et de la VM selon la plateforme. | Prévu, Proxmox VE en premier |
 
@@ -66,6 +66,8 @@ VSS capture des volumes. Une migration de disque système complet demande aussi 
 3. **Reprise et intégrité.** Interrompre le transfert contrôlé en laboratoire. Vérifier que la reprise utilise le dernier point confirmé et que l’image finale est identique à celle obtenue sans interruption.
 4. **P2V système complet.** Préparer une VM amorçable, vérifier le démarrage sur un réseau isolé et répéter la bascule sous charge représentative. Mesurer le delta final, la remise en service et le retour arrière avant ouverture aux écritures.
 5. **Qualification.** Étendre les essais à Windows Server 2019, 2022 et 2025. Évaluer ensuite un suivi plus fin des blocs si les mesures montrent que la lecture du delta final limite encore la bascule.
+
+Le cycle local a été vérifié sur un VHD NTFS jetable sous Windows Server 2025. Pour cette charge de test, quatre blocs de 1 Mio ont changé sur une image d’environ 496 Mio. L’image reconstruite a reproduit la seconde capture à l’octet près, et le fichier témoin a été relu après remontage en lecture seule. Les résultats de ce laboratoire devront être complétés par des mesures sous charge réelle et un essai Proxmox. [Protocole d’essai](docs/volume-copy.md)
 
 Le premier prototype repose sur VSS et la comparaison de blocs en espace utilisateur. UrBackup guide l’étude des images incrémentales et de la reprise, BackupZit celle du cycle de vie VSS, et DiskClone celle du partitionnement et de l’amorçage Windows. BSR et WinDRBD restent des pistes d’étude pour un futur suivi continu des écritures. Le choix d’un pilote est reporté aux résultats du prototype. [Étude des références](docs/references.md)
 

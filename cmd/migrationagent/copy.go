@@ -1,0 +1,170 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"migrationagent-windows/internal/blockreader"
+	"migrationagent-windows/internal/replication"
+	"migrationagent-windows/internal/vss"
+)
+
+func runCopy(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	command := args[0]
+	flags := flag.NewFlagSet(command, flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	output := flags.String("output", "", "new output file")
+	base := flags.String("base", "", "base RAW image")
+	var volume, current, delta *string
+	switch command {
+	case "capture":
+		volume = flags.String("volume", "", "NTFS data drive letter")
+	case "delta":
+		current = flags.String("current", "", "current RAW image")
+	case "apply":
+		delta = flags.String("delta", "", "delta file")
+	}
+	if err := flags.Parse(args[1:]); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	if flags.NArg() != 0 || *output == "" || (volume != nil && *volume == "") ||
+		(current != nil && (*current == "" || *base == "")) || (delta != nil && (*delta == "" || *base == "")) {
+		flags.Usage()
+		return 2
+	}
+
+	var volumePath string
+	if volume != nil {
+		var err error
+		volumePath, err = vss.VolumePathForDrive(*volume)
+		if err == nil {
+			var destination string
+			destination, err = vss.VolumePathForDirectory(filepath.Dir(*output))
+			if err == nil && strings.EqualFold(destination, volumePath) {
+				err = errors.New("capture output must be on a different volume")
+			}
+		}
+		if err != nil {
+			fmt.Fprintln(stderr, "migrationagent:", err)
+			return 1
+		}
+	}
+
+	var stats replication.DeltaStats
+	err := publishFile(*output, func(file *os.File) error {
+		if volume != nil && *base == "" {
+			return withSnapshot(ctx, volumePath, stderr, func(source blockreader.Reader) error {
+				stats.Size = source.Size()
+				return replication.Copy(ctx, file, source)
+			})
+		}
+		original, err := openImage(*base)
+		if err != nil {
+			return err
+		}
+		defer original.Close()
+		stats.Size = original.Size()
+		switch {
+		case delta != nil:
+			patch, err := openImage(*delta)
+			if err != nil {
+				return err
+			}
+			defer patch.Close()
+			return replication.Apply(ctx, file, original, patch.File)
+		case current != nil:
+			revised, err := openImage(*current)
+			if err != nil {
+				return err
+			}
+			defer revised.Close()
+			stats, err = replication.Delta(ctx, file, original, revised)
+			return err
+		default:
+			return withSnapshot(ctx, volumePath, stderr, func(source blockreader.Reader) error {
+				stats, err = replication.Delta(ctx, file, original, source)
+				return err
+			})
+		}
+	})
+	if err != nil {
+		fmt.Fprintln(stderr, "migrationagent:", err)
+		return 1
+	}
+
+	if err := json.NewEncoder(stdout).Encode(stats); err != nil {
+		fmt.Fprintln(stderr, "migrationagent:", err)
+		return 1
+	}
+	return 0
+}
+
+func withSnapshot(ctx context.Context, volume string, diagnostics io.Writer, process func(blockreader.Reader) error) (err error) {
+	set, err := vss.NewLocalProvider(diagnostics).CreateSet(ctx, []string{volume})
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, set.Close()) }()
+
+	reader, err := blockreader.NewSnapshotOpener().Open(ctx, set.Snapshots()[0].DevicePath)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, reader.Close()) }()
+	return process(reader)
+}
+
+type localImage struct {
+	*os.File
+	size int64
+}
+
+func (f *localImage) Size() int64 { return f.size }
+
+func openImage(path string) (*localImage, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	info, err := file.Stat()
+	if err != nil {
+		return nil, errors.Join(err, file.Close())
+	}
+	if !info.Mode().IsRegular() {
+		return nil, errors.Join(fmt.Errorf("%q is not a regular file", path), file.Close())
+	}
+	return &localImage{File: file, size: info.Size()}, nil
+}
+
+func publishFile(path string, write func(*os.File) error) error {
+	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+		if err != nil {
+			return err
+		}
+		return fmt.Errorf("output already exists: %s", path)
+	}
+
+	file, err := os.CreateTemp(filepath.Dir(path), ".migrationagent-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(file.Name())
+	if err := write(file); err != nil {
+		return errors.Join(err, file.Close())
+	}
+	if err := errors.Join(file.Sync(), file.Close()); err != nil {
+		return err
+	}
+	// Publishing through an exclusive hard link preserves a competing or pre-existing output.
+	return os.Link(file.Name(), path)
+}
