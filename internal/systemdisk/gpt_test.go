@@ -1,0 +1,157 @@
+package systemdisk
+
+import (
+	"bytes"
+	"encoding/binary"
+	"encoding/hex"
+	"hash/crc32"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestAssembleGPTReplacesOnlyWindowsVolume(t *testing.T) {
+	for _, sector := range []uint32{512, 4096} {
+		t.Run(fmtSector(sector), func(t *testing.T) {
+			disk := fixture(t, sector)
+			source := bytes.NewReader(disk)
+			layout, err := ReadLayout(source, sector)
+			if err != nil || len(layout.Partitions) != 4 {
+				t.Fatalf("layout: %+v, %v", layout, err)
+			}
+			windows := layout.Partitions[2]
+			if windows.Kind != "basic-data" || windows.TypeGUID != "ebd0a0a2-b9e5-4433-87c0-68b6b72699c7" {
+				t.Fatalf("unexpected Windows partition %+v", windows)
+			}
+
+			extracted := newOutput(t, "extracted.raw")
+			if err := Extract(t.Context(), extracted, source, layout, 3); err != nil {
+				t.Fatal(err)
+			}
+			replacement, err := os.ReadFile(extracted.Name())
+			if err != nil || !bytes.Equal(replacement, disk[windows.Offset:windows.Offset+windows.Size]) {
+				t.Fatalf("partition extraction mismatch: %v", err)
+			}
+			replacement[sector] = 90
+			out := newOutput(t, "reconstructed.raw")
+			if err := Assemble(t.Context(), out, source, layout, 3, bytes.NewReader(replacement)); err != nil {
+				t.Fatal(err)
+			}
+			data, err := os.ReadFile(out.Name())
+			if err != nil {
+				t.Fatal(err)
+			}
+			expected := bytes.Clone(disk)
+			copy(expected[windows.Offset:windows.Offset+windows.Size], replacement)
+			if !bytes.Equal(data, expected) {
+				t.Fatal("reassembled disk differs outside the requested replacement")
+			}
+			if _, err := ReadLayout(bytes.NewReader(data), sector); err != nil {
+				t.Fatal(err)
+			}
+			delta := newOutput(t, "windows.delta")
+			stats, err := Delta(t.Context(), delta, source, layout, 3, bytes.NewReader(replacement))
+			if err != nil || stats.ChangedBlocks != 1 {
+				t.Fatalf("partition delta: %+v, %v", stats, err)
+			}
+			patch, err := os.ReadFile(delta.Name())
+			if err != nil {
+				t.Fatal(err)
+			}
+			final := newOutput(t, "applied.raw")
+			if err := Apply(t.Context(), final, source, layout, 3, bytes.NewReader(patch)); err != nil {
+				t.Fatal(err)
+			}
+			data, err = os.ReadFile(final.Name())
+			if err != nil || !bytes.Equal(data, expected) {
+				t.Fatalf("applying delta produced a different full disk: %v", err)
+			}
+			if err := Apply(t.Context(), newOutput(t, "bad-delta.raw"), source, layout, 3,
+				bytes.NewReader(patch[:len(patch)-1])); err == nil {
+				t.Fatal("accepted an incomplete partition delta")
+			}
+
+			replacement[72]++
+			if err := Assemble(t.Context(), newOutput(t, "wrong.raw"), source, layout, 3, bytes.NewReader(replacement)); err == nil ||
+				!strings.Contains(err.Error(), "serial") {
+				t.Fatalf("accepted another NTFS volume: %v", err)
+			}
+		})
+	}
+}
+
+func TestReadLayoutRejectsDamagedBackupGPT(t *testing.T) {
+	disk := fixture(t, 512)
+	disk[len(disk)-512+16] ^= 0xff
+	if _, err := ReadLayout(bytes.NewReader(disk), 512); err == nil || !strings.Contains(err.Error(), "backup GPT") {
+		t.Fatalf("damaged backup GPT accepted: %v", err)
+	}
+}
+
+func newOutput(t *testing.T, name string) *os.File {
+	t.Helper()
+	file, err := os.Create(filepath.Join(t.TempDir(), name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { file.Close() })
+	return file
+}
+
+func fmtSector(sector uint32) string {
+	if sector == 4096 {
+		return "4K"
+	}
+	return "512"
+}
+
+func fixture(t *testing.T, sector uint32) []byte {
+	t.Helper()
+	const sectors = 128
+	disk := make([]byte, sectors*sector)
+	disk[450], disk[510], disk[511] = 0xee, 0x55, 0xaa
+	binary.LittleEndian.PutUint32(disk[454:], 1)
+	binary.LittleEndian.PutUint32(disk[458:], sectors-1)
+	if sector == 512 {
+		// Some Windows images use the protective size sentinel on smaller disks.
+		binary.LittleEndian.PutUint32(disk[458:], 0xffffffff)
+	}
+	table := make([]byte, 512)
+	for i, kind := range []string{efiType, msrType, basicType, recoveryType} {
+		entry := table[i*128:]
+		if _, err := hex.Decode(entry[:16], []byte(kind)); err != nil {
+			t.Fatal(err)
+		}
+		entry[16] = byte(i + 1)
+		first := uint64(8 + i*16)
+		binary.LittleEndian.PutUint64(entry[32:], first)
+		binary.LittleEndian.PutUint64(entry[40:], first+15)
+		disk[first*uint64(sector)] = byte(i + 1)
+	}
+
+	for _, placement := range [][3]uint64{{1, 127, 2}, {127, 1, 126}} {
+		current, other, start := placement[0], placement[1], placement[2]
+		header := disk[current*uint64(sector):]
+		copy(header, "EFI PART")
+		binary.LittleEndian.PutUint32(header[8:], 0x10000)
+		binary.LittleEndian.PutUint32(header[12:], 92)
+		binary.LittleEndian.PutUint64(header[24:], current)
+		binary.LittleEndian.PutUint64(header[32:], other)
+		binary.LittleEndian.PutUint64(header[40:], 3)
+		binary.LittleEndian.PutUint64(header[48:], 125)
+		header[56] = 1
+		binary.LittleEndian.PutUint64(header[72:], start)
+		binary.LittleEndian.PutUint32(header[80:], 4)
+		binary.LittleEndian.PutUint32(header[84:], 128)
+		binary.LittleEndian.PutUint32(header[88:], crc32.ChecksumIEEE(table))
+		binary.LittleEndian.PutUint32(header[16:], crc32.ChecksumIEEE(header[:92]))
+		copy(disk[start*uint64(sector):], table)
+	}
+
+	boot := disk[40*sector:]
+	copy(boot[3:], "NTFS    ")
+	binary.LittleEndian.PutUint16(boot[11:], uint16(sector))
+	boot[72], boot[510], boot[511] = 41, 0x55, 0xaa
+	return disk
+}

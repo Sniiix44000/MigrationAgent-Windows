@@ -22,6 +22,20 @@ Le premier jalon fournit l’inventaire et l’API de consultation. [Cycle de sa
 
 Le prototype de copie à chaud valide la capture d’un volume NTFS de données sous Windows Server 2025. Le fournisseur VSS actuel utilise `Win32_ShadowCopy` avec le contexte `ClientAccessible`. Le lecteur ouvre le périphérique d’instantané en lecture seule. Les fichiers RAW et delta sont transférés via HTTPS avec reprise, puis appliqués et vérifiés côté destination. La coordination des writers, la capture multivolume et la bascule restent à développer. [Laboratoire de copie à chaud](volume-copy.md) · [Transfert réseau](network-transfer.md)
 
+## Synchronisation jusqu’à la bascule
+
+La source continue de traiter les écritures pendant la copie initiale et les cycles de précopie. La base initiale contient le disque entier, y compris sa géométrie GPT et ses partitions d’amorçage. Pour chaque cycle, le contrôleur associe un ensemble d’instantanés à la dernière génération confirmée, transmet les deltas des volumes et attend la confirmation de leur application sur la cible. Une interruption réseau reprend à partir des données déjà vérifiées. Un changement de partitionnement doit déclencher une nouvelle validation de la base.
+
+La réplique reste sans trafic de production pendant cette phase. Le contrôleur devra afficher l’âge de la dernière génération validée, les octets restant à transférer et la durée estimée du dernier cycle. Il ne déclenche la coupure qu’après validation de l’état de la réplique et du budget de temps. La source cesse alors d’accepter les écritures, le dernier delta est validé côté cible et le trafic bascule vers cette dernière après le contrôle applicatif.
+
+Le prototype applique déjà un delta NTFS à une image complète GPT hors ligne. L’acquisition VSS du volume système, la coordination multivolume, la planification des cycles et la bascule restent à intégrer. [Reconstruction du disque système](system-disk.md)
+
+Sur Proxmox, le chemin actuel reconstruit un fichier RAW, puis l’importe dans le volume LVM-thin de la VM. L’architecture cible prévoit un seul import du disque complet pour établir la réplique. Pour chaque cycle suivant, le contrôleur crée un clone inscriptible à partir de la dernière génération validée et applique directement les blocs modifiés à la partition du clone, sans fichier RAW intermédiaire ni réimport. Les blocs redevenus nuls doivent être effacés sur le clone, puisqu’ils peuvent encore référencer des données héritées.
+
+Le contrôleur vérifie l’identité de la base, la disposition GPT et l’empreinte de la partition reconstruite avant de promouvoir le clone. La génération précédente reste disponible jusqu’à la validation. En cas d’interruption ou d’échec, le contrôleur repart de cette génération avec un nouveau clone.
+
+La première boucle utilisera VSS et la comparaison des blocs en espace utilisateur. Mesurer le retard de la réplique et la part du temps passée à relire les blocs. Si cette relecture empêche de tenir le budget de bascule malgré un débit réseau et un stockage suffisants, évaluer un pilote de suivi des écritures dans un second temps.
+
 ## Choix du langage
 
 Go est le langage de l’agent, de son API et de l’orchestration. PowerShell 5.1 fournit le collecteur initial. La couche native C++ reste facultative et ciblée sur les appels Win32 et COM. Les contrats de `src/agent/` et `src/vss/` décrivent respectivement le résultat d’une collecte et la durée de vie d’un ensemble d’instantanés. Aucun composant natif n’est chargé par le MVP.

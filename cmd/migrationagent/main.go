@@ -27,13 +27,15 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, provider 
 			return runCopy(ctx, args, stdout, stderr)
 		case "send", "receive":
 			return runTransfer(ctx, args, stdout, stderr)
+		case "gpt-info", "gpt-extract", "gpt-assemble", "gpt-delta", "gpt-apply":
+			return runSystemDisk(ctx, args, stdout, stderr)
 		}
 	}
 	if len(args) == 1 && args[0] == "serve" {
 		return serve(ctx, stderr, provider)
 	}
 	if len(args) != 1 || args[0] != "inventory" {
-		fmt.Fprintln(stderr, "Usage: migrationagent <inventory|serve|capture|delta|apply|send|receive>")
+		fmt.Fprintln(stderr, "Usage: migrationagent <inventory|serve|capture|delta|apply|send|receive|gpt-info|gpt-extract|gpt-assemble|gpt-delta|gpt-apply>")
 		return 2
 	}
 
