@@ -2,50 +2,45 @@ package inventory
 
 import (
 	"context"
-	_ "embed"
-	"encoding/base64"
-	"encoding/binary"
 	"fmt"
+	"io"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
-	"unicode/utf16"
 	"unsafe"
+
+	inventoryscript "migrationagent-windows/src/inventory"
 )
 
-//go:embed inventory.ps1
-var inventoryScript string
-
-type localProvider struct{}
-
-func NewLocalProvider() Provider {
-	return localProvider{}
+type localProvider struct {
+	diagnostics io.Writer
 }
 
-func (localProvider) Collect(ctx context.Context) (Inventory, error) {
-	return collect(ctx, runPowerShell)
+func NewLocalProvider(diagnostics io.Writer) Provider {
+	return localProvider{diagnostics: diagnostics}
 }
 
-func runPowerShell(ctx context.Context) ([]byte, error) {
+func (p localProvider) Collect(ctx context.Context) (Inventory, error) {
+	return collect(ctx, p.runPowerShell)
+}
+
+func (p localProvider) runPowerShell(ctx context.Context) ([]byte, error) {
 	systemDir, err := windowsSystemDirectory()
 	if err != nil {
 		return nil, err
 	}
 	executable := filepath.Join(systemDir, "WindowsPowerShell", "v1.0", "powershell.exe")
-	units := utf16.Encode([]rune(inventoryScript))
-	script := make([]byte, 2*len(units))
-	for index, unit := range units {
-		binary.LittleEndian.PutUint16(script[2*index:], unit)
-	}
-
+	const bootstrap = "[Console]::InputEncoding = [Text.UTF8Encoding]::new($false); & ([ScriptBlock]::Create([Console]::In.ReadToEnd()))"
 	cmd := exec.CommandContext(ctx, executable, "-NoLogo", "-NoProfile", "-NonInteractive",
-		"-EncodedCommand", base64.StdEncoding.EncodeToString(script))
+		"-Command", bootstrap)
+	cmd.Stdin = strings.NewReader(inventoryscript.Source + "\nexit (Invoke-MigrationInventoryCli)\n")
+	cmd.Stderr = p.diagnostics
 	output, err := cmd.Output()
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
-	if exitErr, ok := err.(*exec.ExitError); ok {
+	if exitErr, ok := err.(*exec.ExitError); ok && len(exitErr.Stderr) != 0 {
 		return nil, fmt.Errorf("%w: %s", err, strings.TrimSpace(string(exitErr.Stderr)))
 	}
 	return output, err
