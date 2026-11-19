@@ -20,11 +20,17 @@ func main() {
 }
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer, provider inventory.Provider) int {
+	if len(args) > 0 {
+		switch args[0] {
+		case "capture", "delta", "apply":
+			return runCopy(ctx, args, stdout, stderr)
+		}
+	}
 	if len(args) == 1 && args[0] == "serve" {
 		return serve(ctx, stderr, provider)
 	}
 	if len(args) != 1 || args[0] != "inventory" {
-		fmt.Fprintln(stderr, "Usage: migrationagent <inventory|serve>")
+		fmt.Fprintln(stderr, "Usage: migrationagent <inventory|serve|capture|delta|apply>")
 		return 2
 	}
 

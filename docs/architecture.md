@@ -18,7 +18,9 @@ Les tailles et décalages sont en octets. `diskNumber` et `objectId` sont des cl
 4. Produire une image de base, puis calculer les deltas entre générations cohérentes. Un premier prototype pourra comparer des empreintes de plages. Il devra traiter les plages remises à zéro et considérer l’absence d’une base valide comme un motif de recalcul. Un bitmap d’allocation seul ne détecte pas la modification d’un bloc déjà alloué.
 5. Envoyer les blocs et un manifeste versionné à un récepteur indépendant. Des adaptateurs côté destination assureront la conversion de format et la préparation du démarrage selon l’hyperviseur. La bascule exigera un dernier delta et une stratégie qui empêche les écritures concurrentes sur la source et la cible. Mesurer la durée de cette phase avant tout engagement de disponibilité.
 
-Le premier jalon fournit l’inventaire et l’API de consultation. Les composants de migration restent à implémenter et à qualifier sur les quatre versions de Windows Server. [Cycle de sauvegarde VSS](https://learn.microsoft.com/en-us/windows/win32/vss/overview-of-processing-a-backup-under-vss)
+Le premier jalon fournit l’inventaire et l’API de consultation. [Cycle de sauvegarde VSS](https://learn.microsoft.com/en-us/windows/win32/vss/overview-of-processing-a-backup-under-vss)
+
+Le prototype de copie à chaud valide la capture d’un volume NTFS de données sous Windows Server 2025. Le fournisseur VSS actuel utilise `Win32_ShadowCopy` avec le contexte `ClientAccessible`. Le lecteur ouvre le périphérique d’instantané en lecture seule. Le chemin de copie et de delta génère des fichiers locaux et contrôle la base et le résultat par SHA‑256. La coordination des writers, la capture multivolume, le transport réseau et la bascule restent à développer. [Laboratoire de copie à chaud](volume-copy.md)
 
 ## Choix du langage
 

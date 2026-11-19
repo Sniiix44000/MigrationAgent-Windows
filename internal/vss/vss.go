@@ -1,4 +1,4 @@
-// Package vss defines the contract for a future Windows VSS requester.
+// Package vss defines the Windows snapshot requester contract.
 package vss
 
 import "context"
