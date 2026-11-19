@@ -29,7 +29,7 @@ Les commandes affichent la taille du volume en octets. Les commandes qui produis
 
 Le prototype utilise le contexte VSS natif `ClientAccessible` pour un seul volume. Il fournit une image cohérente après incident, avec les limites de récupération de l’application au redémarrage. La coordination des writers et la capture simultanée de plusieurs volumes restent à intégrer. L’instantané est supprimé à la fin de la commande, y compris après une erreur ordinaire. Si le processus est arrêté de force, rechercher l’identifiant affiché dans `vss: created snapshot` avant d’envisager une suppression manuelle. [Contextes VSS Microsoft](https://learn.microsoft.com/en-us/windows/win32/vss/shadow-copy-context-configurations)
 
-Les deux images sont relues pour identifier le delta. La taille du fichier transmis et le temps de lecture à la source sont donc deux mesures distinctes. Le transport réseau, la reprise entre machines et le démarrage de la cible sont les étapes suivantes.
+Les deux images sont relues pour identifier le delta. La taille du fichier transmis et le temps de lecture à la source sont donc deux mesures distinctes. Les fichiers produits peuvent être transférés par HTTPS avant l’application du delta côté destination. [Transfert réseau](network-transfer.md)
 
 ## Reproduire le test sur Windows
 

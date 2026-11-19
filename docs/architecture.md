@@ -20,7 +20,7 @@ Les tailles et décalages sont en octets. `diskNumber` et `objectId` sont des cl
 
 Le premier jalon fournit l’inventaire et l’API de consultation. [Cycle de sauvegarde VSS](https://learn.microsoft.com/en-us/windows/win32/vss/overview-of-processing-a-backup-under-vss)
 
-Le prototype de copie à chaud valide la capture d’un volume NTFS de données sous Windows Server 2025. Le fournisseur VSS actuel utilise `Win32_ShadowCopy` avec le contexte `ClientAccessible`. Le lecteur ouvre le périphérique d’instantané en lecture seule. Le chemin de copie et de delta génère des fichiers locaux et contrôle la base et le résultat par SHA‑256. La coordination des writers, la capture multivolume, le transport réseau et la bascule restent à développer. [Laboratoire de copie à chaud](volume-copy.md)
+Le prototype de copie à chaud valide la capture d’un volume NTFS de données sous Windows Server 2025. Le fournisseur VSS actuel utilise `Win32_ShadowCopy` avec le contexte `ClientAccessible`. Le lecteur ouvre le périphérique d’instantané en lecture seule. Les fichiers RAW et delta sont transférés via HTTPS avec reprise, puis appliqués et vérifiés côté destination. La coordination des writers, la capture multivolume et la bascule restent à développer. [Laboratoire de copie à chaud](volume-copy.md) · [Transfert réseau](network-transfer.md)
 
 ## Choix du langage
 

@@ -4,7 +4,7 @@ MigrationAgent-Windows est un agent Go conçu pour migrer un serveur physique Wi
 
 **Sources visées.** Windows Server **2016, 2019, 2022 et 2025, en x64**, sur serveur physique ou machine virtuelle. Proxmox VE est la première destination prévue pour le laboratoire. La collecte s’appuie sur des interfaces Windows et fonctionne sans accès à VMware, à Proxmox ou à un contrôleur externe.
 
-**MVP disponible.** Inventaire en lecture seule via PowerShell 5.1, CLI Go et API HTTP locale, avec un même schéma JSON versionné. Le prototype de copie à chaud capture aussi un volume NTFS de données via VSS, produit une image RAW et reconstruit une nouvelle image à partir d’un delta local. [Laboratoire de copie à chaud](docs/volume-copy.md)
+**MVP disponible.** Inventaire en lecture seule via PowerShell 5.1, CLI Go et API HTTP locale, avec un même schéma JSON versionné. Le prototype capture un volume NTFS de données via VSS, produit une image RAW et reconstruit une nouvelle image à partir d’un delta. Les artefacts peuvent être envoyés à un récepteur HTTPS et le transfert reprend après une coupure. [Laboratoire de copie à chaud](docs/volume-copy.md) · [Transfert réseau](docs/network-transfer.md)
 
 Le parcours visé s’inspire d’**OpenText Migrate** pour la synchronisation préalable et la bascule planifiée, et de **Veeam Agent for Microsoft Windows** pour la capture à chaud et la reconstruction d’un système complet. [OpenText Migrate](https://www.opentext.com/en/media/data-sheet/opentext-migrate-ds-en.pdf) · [Capture Veeam Agent](https://helpcenter.veeam.com/docs/agentforwindows/userguide/backup_hiw.html) · [Restauration système Veeam Agent](https://helpcenter.veeam.com/docs/agentforwindows/userguide/howto_baremetal_recovery.html)
 
@@ -52,7 +52,7 @@ Maintenir une seule instance applicative autorisée à écrire pendant la bascul
 | `internal/vss/` | Création et suppression des instantanés. | Un volume NTFS de données par capture, sans writers |
 | `internal/blockreader/` | Lecture alignée depuis un périphérique d’instantané Windows en lecture seule. | Disponible pour le prototype |
 | `internal/replication/` | Construction de l’image de base, calcul du delta et application vérifiée. | Disponible sur des fichiers locaux |
-| `internal/transport/` | Acheminement des blocs et du manifeste, contrôle d’intégrité et reprise réseau. | Prévu |
+| `internal/transport/` | Envoi des images et deltas par HTTPS, contrôle d’intégrité et reprise au dernier octet reçu. | Prototype |
 | Récepteur et adaptateur de destination | Application des blocs à une image brute, puis préparation des disques et de la VM selon la plateforme. | Prévu, Proxmox VE en premier |
 
 Chaque génération doit identifier clairement sa base, la géométrie source et les plages qu’elle modifie. Le récepteur devra valider les plages et leur intégrité avant de confirmer leur écriture durable. La reprise devra repartir du dernier point confirmé et permettre de rejouer une plage sans changer le résultat. Les zéros font partie du delta lorsqu’une plage précédemment remplie a été remise à zéro. Si la base est manquante ou que la géométrie change, l’agent devra revalider l’inventaire et recalculer une base compatible avant de reprendre.

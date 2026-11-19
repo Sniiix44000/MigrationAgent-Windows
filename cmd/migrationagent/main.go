@@ -7,12 +7,13 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"syscall"
 
 	"migrationagent-windows/internal/inventory"
 )
 
 func main() {
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	if code := run(ctx, os.Args[1:], os.Stdout, os.Stderr, inventory.NewLocalProvider(os.Stderr)); code != 0 {
 		os.Exit(code)
@@ -24,13 +25,15 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, provider 
 		switch args[0] {
 		case "capture", "delta", "apply":
 			return runCopy(ctx, args, stdout, stderr)
+		case "send", "receive":
+			return runTransfer(ctx, args, stdout, stderr)
 		}
 	}
 	if len(args) == 1 && args[0] == "serve" {
 		return serve(ctx, stderr, provider)
 	}
 	if len(args) != 1 || args[0] != "inventory" {
-		fmt.Fprintln(stderr, "Usage: migrationagent <inventory|serve|capture|delta|apply>")
+		fmt.Fprintln(stderr, "Usage: migrationagent <inventory|serve|capture|delta|apply|send|receive>")
 		return 2
 	}
 
