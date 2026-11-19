@@ -5,18 +5,72 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 )
 
 var ErrUnsupported = errors.New("storage inventory requires Windows")
+
+const CollectionTimeout = 2 * time.Minute
 
 type Provider interface {
 	Collect(context.Context) (Inventory, error)
 }
 
 type Inventory struct {
-	Disks      []Disk      `json:"disks"`
-	Partitions []Partition `json:"partitions"`
-	Volumes    []Volume    `json:"volumes"`
+	SchemaVersion   int              `json:"schemaVersion"`
+	Host            Host             `json:"host"`
+	Disks           []Disk           `json:"disks"`
+	Partitions      []Partition      `json:"partitions"`
+	Volumes         []Volume         `json:"volumes"`
+	NetworkAdapters []NetworkAdapter `json:"networkAdapters"`
+	WindowsFeatures []WindowsFeature `json:"windowsFeatures"`
+	Applications    []Application    `json:"applications"`
+	Issues          []Issue          `json:"issues"`
+}
+
+type NetworkAdapter struct {
+	InterfaceIndex uint32   `json:"interfaceIndex"`
+	Description    string   `json:"description"`
+	MACAddress     string   `json:"macAddress"`
+	IPEnabled      bool     `json:"ipEnabled"`
+	DHCPEnabled    *bool    `json:"dhcpEnabled"`
+	Addresses      []string `json:"addresses"`
+	Subnets        []string `json:"subnets"`
+	Gateways       []string `json:"gateways"`
+	DNSServers     []string `json:"dnsServers"`
+	DNSSuffix      string   `json:"dnsSuffix"`
+}
+
+type WindowsFeature struct {
+	Name        string `json:"name"`
+	DisplayName string `json:"displayName"`
+	Type        string `json:"type"`
+}
+
+type Application struct {
+	Name            string `json:"name"`
+	Version         string `json:"version"`
+	Publisher       string `json:"publisher"`
+	RegistryView    string `json:"registryView"`
+	RegistryKey     string `json:"registryKey"`
+	SystemComponent bool   `json:"systemComponent"`
+}
+
+type Issue struct {
+	Section string `json:"section"`
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+type Host struct {
+	WindowsCaption    string `json:"windowsCaption"`
+	WindowsVersion    string `json:"windowsVersion"`
+	WindowsBuild      string `json:"windowsBuild"`
+	Architecture      string `json:"architecture"`
+	MachineType       string `json:"machineType"`
+	Manufacturer      string `json:"manufacturer"`
+	Model             string `json:"model"`
+	HypervisorPresent *bool  `json:"hypervisorPresent"`
 }
 
 type Disk struct {
@@ -41,6 +95,7 @@ type Partition struct {
 	Size        uint64   `json:"size"`
 	GPTType     string   `json:"gptType"`
 	MBRType     uint16   `json:"mbrType"`
+	IsEFI       bool     `json:"isEfi"`
 	AccessPaths []string `json:"accessPaths"`
 	VolumeIDs   []string `json:"volumeIds"`
 	IsBoot      bool     `json:"isBoot"`
@@ -69,8 +124,21 @@ func collect(ctx context.Context, run func(context.Context) ([]byte, error)) (In
 	if err := json.Unmarshal(data, &result); err != nil {
 		return Inventory{}, fmt.Errorf("decode storage inventory: %w", err)
 	}
-	if result.Disks == nil || result.Partitions == nil || result.Volumes == nil {
-		return Inventory{}, errors.New("storage inventory is missing a collection")
+	if result.SchemaVersion != 1 {
+		return Inventory{}, fmt.Errorf("unsupported inventory schema version %d", result.SchemaVersion)
+	}
+	if result.Host.WindowsVersion == "" || result.Host.WindowsBuild == "" {
+		return Inventory{}, errors.New("storage inventory is missing Windows version or build")
+	}
+	switch result.Host.MachineType {
+	case "virtual", "physical", "unknown":
+	default:
+		return Inventory{}, fmt.Errorf("invalid inventory machine type %q", result.Host.MachineType)
+	}
+	if result.Disks == nil || result.Partitions == nil || result.Volumes == nil ||
+		result.NetworkAdapters == nil || result.WindowsFeatures == nil ||
+		result.Applications == nil || result.Issues == nil {
+		return Inventory{}, errors.New("inventory is missing a collection")
 	}
 
 	disks := make(map[uint32]struct{}, len(result.Disks))

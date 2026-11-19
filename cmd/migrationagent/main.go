@@ -7,7 +7,6 @@ import (
 	"io"
 	"os"
 	"os/signal"
-	"time"
 
 	"migrationagent-windows/internal/inventory"
 )
@@ -15,18 +14,21 @@ import (
 func main() {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer cancel()
-	if code := run(ctx, os.Args[1:], os.Stdout, os.Stderr, inventory.NewLocalProvider()); code != 0 {
+	if code := run(ctx, os.Args[1:], os.Stdout, os.Stderr, inventory.NewLocalProvider(os.Stderr)); code != 0 {
 		os.Exit(code)
 	}
 }
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer, provider inventory.Provider) int {
+	if len(args) == 1 && args[0] == "serve" {
+		return serve(ctx, stderr, provider)
+	}
 	if len(args) != 1 || args[0] != "inventory" {
-		fmt.Fprintln(stderr, "Usage: migrationagent inventory")
+		fmt.Fprintln(stderr, "Usage: migrationagent <inventory|serve>")
 		return 2
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	ctx, cancel := context.WithTimeout(ctx, inventory.CollectionTimeout)
 	defer cancel()
 
 	result, err := provider.Collect(ctx)

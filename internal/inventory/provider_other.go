@@ -2,11 +2,14 @@
 
 package inventory
 
-import "context"
+import (
+	"context"
+	"io"
+)
 
 type localProvider struct{}
 
-func NewLocalProvider() Provider {
+func NewLocalProvider(io.Writer) Provider {
 	return localProvider{}
 }
 

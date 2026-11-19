@@ -1,0 +1,400 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "MigrationAgent-Windows inventory v1",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "host",
+    "disks",
+    "partitions",
+    "volumes",
+    "networkAdapters",
+    "windowsFeatures",
+    "applications",
+    "issues"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": 1
+    },
+    "host": {
+      "type": "object",
+      "required": [
+        "windowsCaption",
+        "windowsVersion",
+        "windowsBuild",
+        "architecture",
+        "machineType",
+        "manufacturer",
+        "model",
+        "hypervisorPresent"
+      ],
+      "properties": {
+        "windowsCaption": {
+          "type": "string"
+        },
+        "windowsVersion": {
+          "type": "string",
+          "minLength": 1
+        },
+        "windowsBuild": {
+          "type": "string",
+          "minLength": 1
+        },
+        "architecture": {
+          "type": "string"
+        },
+        "machineType": {
+          "enum": [
+            "physical",
+            "virtual",
+            "unknown"
+          ]
+        },
+        "manufacturer": {
+          "type": "string"
+        },
+        "model": {
+          "type": "string"
+        },
+        "hypervisorPresent": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      }
+    },
+    "disks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "number",
+          "uniqueId",
+          "friendlyName",
+          "size",
+          "logicalSectorSize",
+          "physicalSectorSize",
+          "partitionStyle",
+          "busType",
+          "isBoot",
+          "isSystem",
+          "isOffline",
+          "isReadOnly"
+        ],
+        "properties": {
+          "number": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "uniqueId": {
+            "type": "string"
+          },
+          "friendlyName": {
+            "type": "string"
+          },
+          "size": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "logicalSectorSize": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "physicalSectorSize": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "partitionStyle": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "busType": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "isBoot": {
+            "type": "boolean"
+          },
+          "isSystem": {
+            "type": "boolean"
+          },
+          "isOffline": {
+            "type": "boolean"
+          },
+          "isReadOnly": {
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    "partitions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "diskNumber",
+          "number",
+          "offset",
+          "size",
+          "gptType",
+          "mbrType",
+          "isEfi",
+          "accessPaths",
+          "volumeIds",
+          "isBoot",
+          "isSystem",
+          "isHidden",
+          "isActive"
+        ],
+        "properties": {
+          "diskNumber": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "number": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "size": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "gptType": {
+            "type": "string"
+          },
+          "mbrType": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "isEfi": {
+            "type": "boolean"
+          },
+          "accessPaths": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "volumeIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "isBoot": {
+            "type": "boolean"
+          },
+          "isSystem": {
+            "type": "boolean"
+          },
+          "isHidden": {
+            "type": "boolean"
+          },
+          "isActive": {
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    "volumes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "objectId",
+          "path",
+          "driveLetter",
+          "fileSystem",
+          "label",
+          "size",
+          "sizeRemaining"
+        ],
+        "properties": {
+          "objectId": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "driveLetter": {
+            "type": "string"
+          },
+          "fileSystem": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "size": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "sizeRemaining": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      }
+    },
+    "networkAdapters": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "interfaceIndex",
+          "description",
+          "macAddress",
+          "ipEnabled",
+          "dhcpEnabled",
+          "addresses",
+          "subnets",
+          "gateways",
+          "dnsServers",
+          "dnsSuffix"
+        ],
+        "properties": {
+          "interfaceIndex": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "description": {
+            "type": "string"
+          },
+          "macAddress": {
+            "type": "string"
+          },
+          "ipEnabled": {
+            "type": "boolean"
+          },
+          "dhcpEnabled": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "addresses": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "subnets": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "gateways": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "dnsServers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "dnsSuffix": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "windowsFeatures": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "name",
+          "displayName",
+          "type"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "displayName": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "applications": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "name",
+          "version",
+          "publisher",
+          "registryView",
+          "registryKey",
+          "systemComponent"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          },
+          "publisher": {
+            "type": "string"
+          },
+          "registryView": {
+            "enum": [
+              "Registry64",
+              "Registry32"
+            ]
+          },
+          "registryKey": {
+            "type": "string"
+          },
+          "systemComponent": {
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    "issues": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "section",
+          "code",
+          "message"
+        ],
+        "properties": {
+          "section": {
+            "enum": [
+              "networkAdapters",
+              "windowsFeatures",
+              "applications"
+            ]
+          },
+          "code": {
+            "enum": [
+              "section_unavailable",
+              "not_applicable"
+            ]
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}

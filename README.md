@@ -1,33 +1,148 @@
 # MigrationAgent-Windows
 
-Agent source pour la migration P2V et V2V par réplication de blocs, indépendant de l’hyperviseur. Le premier jalon fournit une commande d’inventaire local et les interfaces Go de capture VSS et de lecture de blocs. L’inventaire interroge le fournisseur de stockage Windows en lecture seule.
+MigrationAgent-Windows est un agent Go conçu pour migrer un serveur physique Windows vers une machine virtuelle (**P2V**) ou déplacer une machine virtuelle Windows vers un autre hyperviseur (**V2V**). Il prépare les disques de destination par réplication au niveau bloc pendant que les applications tournent sur la source. La fenêtre d’interruption est réservée à l’arrêt des écritures applicatives, à la dernière synchronisation et à la remise en service sur la cible.
 
-## Prérequis et test
+**Sources visées.** Windows Server **2016, 2019, 2022 et 2025, en x64**, sur serveur physique ou machine virtuelle. Proxmox VE est la première destination prévue pour le laboratoire. La collecte s’appuie sur des interfaces Windows et fonctionne sans accès à VMware, à Proxmox ou à un contrôleur externe.
 
-Cibles x64 : Windows Server 2016, 2019, 2022 et 2025 avec Windows PowerShell 5.1 et le fournisseur CIM Microsoft Storage. Utiliser Go 1.25.x pour reproduire le build. Un changement de version de Go doit conserver la compatibilité avec Server 2016. [Versions Windows prises en charge par Go](https://go.dev/wiki/MinimumRequirements#windows)
+**MVP disponible.** Inventaire en lecture seule via PowerShell 5.1, CLI Go et API HTTP locale, avec un même schéma JSON versionné. La capture VSS, la réplication, la préparation de la VM et la bascule sont des travaux à venir.
 
-Dans PowerShell, à la racine du dépôt :
+Le parcours visé s’inspire d’**OpenText Migrate** pour la synchronisation préalable et la bascule planifiée, et de **Veeam Agent for Microsoft Windows** pour la capture à chaud et la reconstruction d’un système complet. [OpenText Migrate](https://www.opentext.com/en/media/data-sheet/opentext-migrate-ds-en.pdf) · [Capture Veeam Agent](https://helpcenter.veeam.com/docs/agentforwindows/userguide/backup_hiw.html) · [Restauration système Veeam Agent](https://helpcenter.veeam.com/docs/agentforwindows/userguide/howto_baremetal_recovery.html)
+
+## Déroulement de la migration
+
+| Phase | Travail prévu | Service source |
+| --- | --- | --- |
+| **1. Préparer** | Inventorier les disques, les secteurs, les partitions et les volumes. Identifier le mode de démarrage, les applications, leurs volumes et les dépendances réseau. Provisionner la cible et préparer ses paramètres de démarrage. | En service |
+| **2. Faire la copie initiale à chaud** | Créer l’ensemble d’instantanés VSS initial. Lire les blocs depuis cet état stable et construire une image de base côté réception. | En service, avec gel VSS temporaire des écritures pendant la création des instantanés |
+| **3. Précopier les changements** | Créer de nouveaux ensembles d’instantanés. Comparer les blocs à la dernière génération validée, transférer les différences et les appliquer à la cible. Répéter jusqu’à ce que la durée estimée de la bascule respecte le budget convenu. | En service |
+| **4. Appliquer le delta final** | Retirer le trafic de la source, arrêter ou mettre en pause les applications qui écrivent, puis capturer l’état final. Appliquer et vérifier le dernier delta sur les disques de destination. | Écritures applicatives suspendues |
+| **5. Basculer le service** | Démarrer la VM, contrôler Windows et les applications, puis déplacer le trafic. Vérifier une transaction représentative depuis le réseau client. | Source maintenue hors trafic et sans écritures applicatives |
+
+Les ensembles VSS regroupent les volumes nécessaires à un même point de capture. Lorsqu’une application répartit ses données et ses journaux sur plusieurs volumes, ils doivent figurer dans le même ensemble. La cohérence applicative dépend des writers VSS concernés et de leur état. La stratégie de capture doit préciser si un état cohérent après incident est acceptable ou si les writers sont requis. [Fonctionnement de VSS](https://learn.microsoft.com/en-us/windows-server/storage/file-server/volume-shadow-copy-service) · [Ensembles d’instantanés](https://learn.microsoft.com/en-us/windows/win32/vss/shadow-copies-and-shadow-copy-sets)
+
+La réplication porte sur l’état persistant des disques. La VM de destination démarre Windows et les applications à partir de cet état. Les connexions et les sessions encore ouvertes au moment de la bascule relèvent du plan de remise en service.
+
+## Réduire et mesurer l’interruption
+
+**La précopie déplace l’essentiel du travail avant la coupure.** L’enjeu est de réduire le temps de traitement du dernier delta et de préparer à l’avance tout ce qui peut retarder le redémarrage. Provisionner la VM, vérifier le firmware et le contrôleur de disque, préparer le réseau et tester le démarrage sur une copie isolée d’une génération validée. Garder l’image répliquée hors ligne pendant l’application des deltas.
+
+Le délai du delta final comprend la création de l’instantané, la recherche des différences, le transfert et leur application durable. Sans suivi des blocs modifiés (**CBT**, *Changed Block Tracking*), le premier moteur pourra comparer les empreintes de plages d’octets. Un cycle pourra donc relire une grande partie du volume pour n’envoyer que quelques blocs. Même sur un réseau rapide, le balayage final peut alors représenter une part importante de l’interruption. Le journal USN renseigne sur les changements de fichiers et un bitmap d’allocation indique quels blocs sont utilisés. La détection fiable des écritures de blocs exige une comparaison ou un mécanisme de suivi dédié.
+
+| Mesure de laboratoire | Utilité |
+| --- | --- |
+| Octets lus, modifiés et transmis par cycle | Distinguer le coût de détection, le volume du delta et la charge réseau. |
+| Durée de création VSS, de lecture, de transfert et de validation côté cible | Estimer la durée de traitement du delta final et identifier le goulot d’étranglement. |
+| Âge de la dernière génération validée et taille des derniers deltas | Observer si la précopie rattrape la source sous une charge représentative. |
+| Durée de démarrage, de remise en réseau et des contrôles applicatifs | Estimer la part de la fenêtre consacrée à la remise en service. |
+| Heure de la dernière transaction réussie sur la source et de la première sur la cible | Mesurer l’interruption du point de vue des clients, au même point de contrôle. |
+
+Avant la bascule, comparer cette estimation au budget d’interruption défini pour la charge migrée. Reporter la bascule si les deltas ne convergent pas, si la cible n’a pas confirmé la dernière génération ou si les contrôles de démarrage restent incomplets. La durée cible sera établie après mesure sur des configurations représentatives.
+
+### Retour arrière
+
+Maintenir une seule instance applicative autorisée à écrire pendant la bascule. Avant l’ouverture de la cible aux écritures de production, un échec permet de remettre la source en service si elle est intacte et que la cible reste isolée. Dès que la cible accepte des écritures de production, un retour vers la source nécessite une réconciliation ou une resynchronisation des données écrites sur la cible.
+
+## Architecture prévue
+
+| Composant | Responsabilité | État |
+| --- | --- | --- |
+| `cmd/migrationagent/` et `internal/api/` | Commandes de l’agent Go et API de lecture locale. | MVP disponible |
+| `src/inventory/` et `internal/inventory/` | Collecteur PowerShell, schéma JSON et adaptateur Go. | MVP disponible |
+| `src/agent/` et `src/vss/` | Contrats C++ pour une future couche Win32 et COM. | En-têtes de conception |
+| `internal/vss/` | Création et durée de vie des ensembles d’instantanés, contrôle des writers. | Interface Go |
+| `internal/blockreader/` | Lecture aléatoire en lecture seule à partir des chemins d’instantanés, avec contraintes d’alignement. | Interface Go |
+| `src/replication/` | Image de base, calcul des deltas et gestion des générations et points de reprise. | Prévu |
+| `internal/transport/` | Acheminement des blocs et du manifeste, contrôle d’intégrité et reprise réseau. | Prévu |
+| Récepteur et adaptateur de destination | Application des blocs à une image brute, puis préparation des disques et de la VM selon la plateforme. | Prévu, Proxmox VE en premier |
+
+Chaque génération doit identifier clairement sa base, la géométrie source et les plages qu’elle modifie. Le récepteur devra valider les plages et leur intégrité avant de confirmer leur écriture durable. La reprise devra repartir du dernier point confirmé et permettre de rejouer une plage sans changer le résultat. Les zéros font partie du delta lorsqu’une plage précédemment remplie a été remise à zéro. Si la base est manquante ou que la géométrie change, l’agent devra revalider l’inventaire et recalculer une base compatible avant de reprendre.
+
+VSS capture des volumes. Une migration de disque système complet demande aussi de reproduire ou de reconstruire le partitionnement et les éléments d’amorçage. Pour le scénario GPT/UEFI, le laboratoire couvrira notamment les partitions EFI, MSR, Windows et Recovery selon la topologie source. Le démarrage sur la cible doit être validé avec son firmware, son contrôleur de stockage et les pilotes Windows appropriés. Les configurations BIOS/MBR feront l’objet de tests dédiés. [Architecture détaillée](docs/architecture.md)
+
+## Premier prototype et critères de validation
+
+1. **Windows Server 2016 vers Proxmox VE.** Sélectionner un volume NTFS de données dédié. Garder `C:` hors du périmètre de ce premier essai afin de valider la réplication de données avant la migration système.
+2. **Capture initiale et deltas.** Copier un instantané VSS vers une image RAW côté réception. Générer des écritures sur la source pendant la copie, capturer un second état et appliquer uniquement ses différences. Comparer l’image finale à l’instantané de référence, notamment pour les plages remises à zéro.
+3. **Reprise et intégrité.** Interrompre le transfert contrôlé en laboratoire. Vérifier que la reprise utilise le dernier point confirmé et que l’image finale est identique à celle obtenue sans interruption.
+4. **P2V système complet.** Préparer une VM amorçable, vérifier le démarrage sur un réseau isolé et répéter la bascule sous charge représentative. Mesurer le delta final, la remise en service et le retour arrière avant ouverture aux écritures.
+5. **Qualification.** Étendre les essais à Windows Server 2019, 2022 et 2025. Évaluer ensuite un suivi plus fin des blocs si les mesures montrent que la lecture du delta final limite encore la bascule.
+
+Le premier prototype repose sur VSS et la comparaison de blocs en espace utilisateur. UrBackup guide l’étude des images incrémentales et de la reprise, BackupZit celle du cycle de vie VSS, et DiskClone celle du partitionnement et de l’amorçage Windows. BSR et WinDRBD restent des pistes d’étude pour un futur suivi continu des écritures. Le choix d’un pilote est reporté aux résultats du prototype. [Étude des références](docs/references.md)
+
+## Installer, compiler et lancer le MVP
+
+Pour le script, utiliser **Windows PowerShell 5.1 x64** et les composants locaux Microsoft Storage et CIM. Pour compiler l’agent, installer **Go 1.25.x** sur la machine de développement. Le binaire Go embarque le collecteur et utilise le Windows PowerShell de l’hôte. Aucune installation de service ou de pilote noyau n’est nécessaire.
+
+Depuis la racine du dépôt, lancer directement le collecteur avec Windows PowerShell.
 
 ```powershell
-go test ./...
-go vet ./...
+powershell.exe -NoProfile -NonInteractive -File .\src\inventory\Get-MigrationInventory.ps1
+```
+
+Pour compiler et exécuter l’agent Go sur Windows, utiliser les commandes suivantes.
+
+```powershell
 New-Item -ItemType Directory -Force bin | Out-Null
 go build -o bin/migrationagent.exe ./cmd/migrationagent
 .\bin\migrationagent.exe inventory
 ```
 
-Pour le test d’intégration, lancer la dernière commande dans une session PowerShell élevée si le fournisseur CIM refuse l’accès. La commande retourne un objet JSON UTF-8 sur la sortie standard et écrit les erreurs sur la sortie d’erreur. Codes de sortie : 0 succès, 1 échec de collecte ou d’écriture, 2 usage incorrect. Les tests unitaires utilisent des données simulées et s’exécutent également sur les autres plateformes prises en charge par Go.
+Le rapport sort en JSON UTF-8 sur la sortie standard. Le collecteur écrit ses événements structurés sur la sortie d’erreur avec horodatage UTC, niveau, code et détails. Les codes de sortie sont `0` pour un rapport généré, `1` pour un échec de collecte et `2` pour un usage invalide de la CLI Go. Si un fournisseur Windows refuse l’accès, relancer depuis une session PowerShell ouverte en tant qu’administrateur.
 
-Sur **chacune** des quatre versions de Windows Server, comparer les trois collections à la sortie de `Get-Disk`, `Get-Partition` et `Get-Volume`. Vérifier un disque GPT avec partition EFI, un disque MBR si disponible, un volume sans lettre, un volume monté dans un dossier et les tailles de secteurs. Sur les machines qui en disposent, vérifier séparément les volumes dynamiques, les espaces de stockage et les configurations de cluster. Les résultats dépendent des objets et des associations exposés par le fournisseur Microsoft Storage.
+### Contenu du rapport
 
-## Arborescence
+| Champ | Informations |
+| --- | --- |
+| `schemaVersion` | Version du contrat JSON, actuellement `1`. |
+| `host` | Libellé, version, build et architecture Windows, fabricant, modèle et classification physique, virtuelle ou indéterminée. |
+| `disks` | Numéro, identifiant, capacité, tailles des secteurs logiques et physiques, style MBR/GPT et attributs du disque. |
+| `partitions` | Disque, numéro, taille, décalage, type MBR/GPT, indicateurs EFI et système, points de montage et liens vers les volumes. |
+| `volumes` | Identifiant, chemin, lettre éventuelle, système de fichiers, libellé, capacité et espace libre. |
+| `networkAdapters` | Interfaces exposées par CIM, MAC, adresses IPv4/IPv6, sous-réseaux, passerelles, DNS et DHCP. |
+| `windowsFeatures` | Rôles, services de rôle et fonctionnalités installés selon le module ServerManager. |
+| `applications` | Entrées de désinstallation des vues 64 et 32 bits du registre machine, avec nom, version et éditeur. |
+| `issues` | Sections complémentaires indisponibles ou non applicables. Une liste vide avec une entrée dans `issues` indique une collecte partielle. |
 
-```text
-cmd/migrationagent/   Commande inventory et tests de la CLI
-internal/inventory/   Modèle JSON, collecteur CIM Windows et tests
-internal/vss/         Contrat de création et de durée de vie des instantanés
-internal/blockreader/ Contrat de lecture aléatoire en lecture seule
-docs/                 Architecture et étude des références
+Les tailles et décalages sont en octets. `diskNumber` relie une partition à son disque. `volumeIds` correspond aux `objectId` des volumes exposés par CIM, y compris ceux sans lettre. La collecte est en lecture seule, y compris pour le registre des applications. [Schéma JSON v1](src/inventory/inventory-v1.schema.json)
+
+La distinction physique/virtuel repose sur des signatures de modèle et de fabricant. Un serveur atypique est marqué `unknown`. La présence d’un hyperviseur est fournie séparément. La liste des applications couvre les installations déclarées au niveau machine. Les applications portables, les installations propres à un utilisateur et certains paquets peuvent être absents. Les requêtes de stockage sont successives et peuvent échouer si la topologie change pendant la collecte. [Modèle d’hôte CIM](https://learn.microsoft.com/en-us/windows/win32/cimwin32prov/win32-computersystem) · [Configuration réseau CIM](https://learn.microsoft.com/en-us/windows/win32/cimwin32prov/win32-networkadapterconfiguration) · [Rôles Windows](https://learn.microsoft.com/en-us/powershell/module/servermanager/get-windowsfeature?view=windowsserver2025-ps) · [Registre de désinstallation](https://learn.microsoft.com/en-us/windows/win32/msi/uninstall-registry-key)
+
+### Consulter l’inventaire via l’API locale
+
+L’agent peut exposer `GET /v1/health` et `GET /v1/inventory` sur `127.0.0.1:8765`. Les deux routes exigent un jeton. Fournir un jeton aléatoire via `MIGRATION_AGENT_API_TOKEN` avant de lancer le service local.
+
+```powershell
+$rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+$bytes = [byte[]]::new(32)
+try { $rng.GetBytes($bytes) } finally { $rng.Dispose() }
+$env:MIGRATION_AGENT_API_TOKEN = [Convert]::ToBase64String($bytes)
+.\bin\migrationagent.exe serve
 ```
 
-[Architecture](docs/architecture.md) · [Étude de BackupZit et UrBackup](docs/references.md)
+Depuis un client local disposant du même jeton, l’appel est le suivant.
+
+```powershell
+$headers = @{ Authorization = "Bearer $env:MIGRATION_AGENT_API_TOKEN" }
+Invoke-RestMethod 'http://127.0.0.1:8765/v1/inventory' -Headers $headers
+```
+
+Le futur contrôleur transmettra les commandes de l’interface Web à l’agent via un canal de gestion authentifié. Le MVP expose uniquement des lectures en local. [Contrat de l’API](docs/api.md)
+
+## Tests et qualification
+
+```powershell
+powershell.exe -NoProfile -NonInteractive -File .\tests\Inventory.Tests.ps1
+go test ./...
+go vet ./...
+```
+
+Les tests PowerShell utilisent des réponses simulées et vérifient notamment EFI, MBR, les montages, IPv4/IPv6, les rôles installés et le comportement en collecte partielle. Les tests Go couvrent le décodage, les relations de stockage et l’authentification de l’API.
+
+Pour tester l’inventaire réel via HTTP sur un serveur Windows, lancer la validation d’intégration facultative.
+
+```powershell
+$env:MIGRATION_AGENT_INTEGRATION = '1'
+go test -count=1 -run TestWindowsInventoryOverHTTP -v ./internal/api
+```
+
+Le collecteur a été exécuté sur **Windows Server 2025 Standard Evaluation x64**, build **26100**, avec Windows PowerShell 5.1. La qualification sur Server 2016, 2019 et 2022 reste à faire, ainsi que la validation des différentes topologies et éditions. Pour chaque essai, comparer les données à `Get-Disk`, `Get-Partition`, `Get-Volume` et `Get-WindowsFeature`, puis vérifier les montages sans lettre, les secteurs 512e/4Kn lorsque disponibles et les configurations de réseau pertinentes.
