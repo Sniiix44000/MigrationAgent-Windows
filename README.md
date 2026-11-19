@@ -6,6 +6,8 @@ MigrationAgent-Windows est un agent Go conçu pour migrer un serveur physique Wi
 
 **MVP disponible.** Inventaire en lecture seule via PowerShell 5.1, CLI Go et API HTTP locale, avec un même schéma JSON versionné. Le prototype capture un volume NTFS de données via VSS, produit une image RAW et reconstruit une nouvelle image à partir d’un delta. Les artefacts peuvent être envoyés à un récepteur HTTPS et le transfert reprend après une coupure. [Laboratoire de copie à chaud](docs/volume-copy.md) · [Transfert réseau](docs/network-transfer.md)
 
+Le parcours système conserve une image complète GPT/UEFI côté cible et y applique les deltas de la partition Windows. L’orchestration du cycle continu jusqu’au cutover reste à intégrer. [Reconstruction du disque système](docs/system-disk.md)
+
 Le parcours visé s’inspire d’**OpenText Migrate** pour la synchronisation préalable et la bascule planifiée, et de **Veeam Agent for Microsoft Windows** pour la capture à chaud et la reconstruction d’un système complet. [OpenText Migrate](https://www.opentext.com/en/media/data-sheet/opentext-migrate-ds-en.pdf) · [Capture Veeam Agent](https://helpcenter.veeam.com/docs/agentforwindows/userguide/backup_hiw.html) · [Restauration système Veeam Agent](https://helpcenter.veeam.com/docs/agentforwindows/userguide/howto_baremetal_recovery.html)
 
 ## Déroulement de la migration
