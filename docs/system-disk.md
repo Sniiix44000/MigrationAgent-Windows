@@ -2,7 +2,7 @@
 
 Le prototype assemble hors ligne une image disque RAW à partir d’un modèle du disque et d’une image plus récente de sa partition Windows. Il conserve la taille du disque, les identifiants GPT, la partition EFI et les autres partitions du modèle, y compris MSR et Recovery lorsqu’elles existent. La reconstruction vérifie les deux tables GPT, la géométrie de la partition remplacée et le numéro de série NTFS. [Disposition UEFI/GPT Windows](https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/configure-uefigpt-based-hard-drive-partitions?view=windows-11)
 
-Le modèle doit être un disque GPT arrêté ou une image hors ligne cohérente. La partition de remplacement doit venir du **même volume NTFS**, avec les mêmes taille et géométrie. Le chemin actuel de capture VSS continue d’exclure le volume système. Les modes BIOS/MBR, le démarrage sécurisé et les volumes chiffrés exigent une qualification distincte.
+Pour les commandes hors ligne de cette page, le modèle doit être une image GPT cohérente. La partition de remplacement doit venir du **même volume NTFS**, avec les mêmes taille et géométrie. La capture VSS du volume système et le travail sur périphérique bloc côté cible ont été réalisés avec des scripts de laboratoire. Les modes BIOS/MBR, le démarrage sécurisé et les volumes chiffrés exigent une qualification distincte.
 
 ## Préparer les fichiers
 
@@ -37,7 +37,7 @@ Sur la cible, appliquer le delta au disque complet déjà reçu. Le lecteur vér
 ./migrationagent-linux gpt-apply -disk modele.raw -sector-size 512 -partition 3 -delta windows-cycle-2.delta -output generation-2.raw
 ```
 
-Pour le cycle suivant, la source et la cible doivent utiliser la même génération confirmée. Le prototype lit et produit un nouveau fichier disque pour chaque application de delta. L’orchestrateur devra conserver les générations sur les deux côtés et choisir une mise à jour côté cible qui limite les réécritures pendant la bascule. [Transfert des fichiers et reprise réseau](network-transfer.md)
+Pour le cycle suivant, la source et la cible doivent utiliser la même génération confirmée. `gpt-apply` produit un nouveau fichier disque à chaque application. Pour le chemin direct sur périphérique bloc, le laboratoire utilise un clone LVM-thin et contrôle la GPT sur ce périphérique avec `sgdisk -v`. [Générations sur LVM-thin](architecture.md#générations-sur-lvm-thin) · [Transfert des fichiers et reprise réseau](network-transfer.md)
 
 ## Vérifier le démarrage sous Proxmox
 
@@ -45,5 +45,16 @@ Pour le cycle suivant, la source et la cible doivent utiliser la même générat
 2. Importer `systeme-reconstruit.raw` comme nouveau disque et le placer en premier dans l’ordre de démarrage. Utiliser SATA pour le premier essai avec le pilote Windows fourni. [VM QEMU/KVM dans Proxmox VE](https://pve.proxmox.com/pve-docs/chapter-qm.html)
 3. Démarrer la VM et vérifier que la console atteint la configuration initiale ou l’ouverture de session Windows. Si la console reste dans OVMF, contrôler la présence de `\EFI\BOOT\BOOTX64.EFI` dans la partition EFI et réparer l’amorçage sur la **copie** avec BCDBoot depuis un environnement Windows de récupération. [Options BCDBoot](https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/bcdboot-command-line-options-techref-di?view=windows-11)
 4. Lors d’un futur essai avec applications en service, mesurer séparément l’arrêt des écritures, la capture finale, la recherche du delta, son transfert, son application, le démarrage et la première transaction réussie. Un test d’amorçage isolé ne mesure pas le temps d’interruption de la migration.
+
+## Résultats du laboratoire système
+
+| Essai | Résultat |
+| --- | --- |
+| Copie initiale | Disque GPT de 80 Gio vérifié par SHA-256. La réplique a atteint le bureau Windows en réseau isolé. |
+| Delta à chaud sur clone RAW | 32 595 blocs différents sur 80 902 comparés. 7,90 Go compressés transférés. Empreinte de la plage VSS, GPT et fichier témoin vérifiés. |
+| Démarrage depuis un clone LVM-thin | Disque de référence identique à l’image RAW vérifiée. Un clone isolé a atteint l’écran de verrouillage Windows. |
+| Nouveau delta appliqué directement sur LVM-thin | Essai en pause avec le candidat à l’arrêt. Dernier pointage à 8 448 blocs comparés, 2 166 écrits et 977 Mo compressés transférés. Contrôles finaux et démarrage en attente. |
+
+Après le redimensionnement de `C:` et de WinRE, le script de laboratoire a vérifié l’offset et la nouvelle taille de `C:`, la limite de lecture du cliché et la présence du secteur d’amorçage NTFS de secours. La validation du prochain démarrage dépend de l’achèvement du delta, du contrôle des régions hors VSS et de la vérification des deux GPT. La qualification des applications et la durée de la bascule restent à mesurer.
 
 [Architecture de migration](architecture.md) · [Transfert réseau](network-transfer.md)
