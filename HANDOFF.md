@@ -24,4 +24,4 @@ Le script et son journal sont conservés dans le répertoire de travail local du
 2. Achever le delta et la synchronisation des régions hors VSS. Vérifier la plage NTFS par SHA-256, les deux GPT et le fichier témoin, puis contrôler le démarrage isolé, les services et les applications.
 3. Mesurer les cycles de précopie, puis chronométrer un essai de bascule de l’arrêt des écritures jusqu’à la validation du service sur la cible. Évaluer un pilote de suivi des écritures si le coût de la relecture le justifie.
 
-[Architecture de migration](docs/architecture.md) · [Reconstruction du disque système](docs/system-disk.md)
+[Architecture de migration](docs/architecture.md) · [Reconstruction du disque système](docs/system-disk.md) · [Feuille de route du pilote](docs/architecture.md#feuille-de-route-du-pilote)

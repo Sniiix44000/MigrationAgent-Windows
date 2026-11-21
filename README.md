@@ -2,7 +2,7 @@
 
 MigrationAgent-Windows est un agent Go conçu pour migrer un serveur physique Windows vers une machine virtuelle (**P2V**) ou déplacer une machine virtuelle Windows vers un autre hyperviseur (**V2V**). Il prépare les disques de destination par réplication au niveau bloc pendant que les applications tournent sur la source. La fenêtre d’interruption est réservée à l’arrêt des écritures applicatives, à la dernière synchronisation et à la remise en service sur la cible.
 
-**Sources visées.** Windows Server **2016, 2019, 2022 et 2025, en x64**, sur serveur physique ou machine virtuelle. Proxmox VE est la première destination prévue pour le laboratoire. La collecte s’appuie sur des interfaces Windows et fonctionne sans accès à VMware, à Proxmox ou à un contrôleur externe.
+**Périmètre du pilote.** Windows Server **2025 x64**, sur serveur physique ou machine virtuelle, vers **Proxmox VE sur LVM-thin**. La qualification de Windows Server 2022, 2019 et 2016 suit le pilote. Voir la [feuille de route du pilote](docs/architecture.md#feuille-de-route-du-pilote). La collecte s’appuie sur des interfaces Windows et fonctionne sans accès à VMware, à Proxmox ou à un contrôleur externe.
 
 **MVP disponible.** Inventaire en lecture seule via PowerShell 5.1, CLI Go et API HTTP locale, avec un même schéma JSON versionné. Le prototype capture un volume NTFS de données via VSS, produit une image RAW et reconstruit une nouvelle image à partir d’un delta. Les artefacts peuvent être envoyés à un récepteur HTTPS et le transfert reprend après une coupure. [Laboratoire de copie à chaud](docs/volume-copy.md) · [Transfert réseau](docs/network-transfer.md)
 
@@ -61,13 +61,13 @@ Chaque génération doit identifier clairement sa base, la géométrie source et
 
 VSS capture des volumes. Une migration de disque système complet demande aussi de reproduire ou de reconstruire le partitionnement et les éléments d’amorçage. Pour le scénario GPT/UEFI, le laboratoire couvrira notamment les partitions EFI, MSR, Windows et Recovery selon la topologie source. Le démarrage sur la cible doit être validé avec son firmware, son contrôleur de stockage et les pilotes Windows appropriés. Les configurations BIOS/MBR feront l’objet de tests dédiés. [Architecture détaillée](docs/architecture.md)
 
-## Premier prototype et critères de validation
+## Validation du prototype
 
-1. **Windows Server 2016 vers Proxmox VE.** Sélectionner un volume NTFS de données dédié. Garder `C:` hors du périmètre de ce premier essai afin de valider la réplication de données avant la migration système.
+1. **Copie à chaud d’un volume de données.** Sélectionner un volume NTFS de données dédié. Garder `C:` hors du périmètre de ce premier essai afin de valider la réplication de données avant la migration système.
 2. **Capture initiale et deltas.** Copier un instantané VSS vers une image RAW côté réception. Générer des écritures sur la source pendant la copie, capturer un second état et appliquer uniquement ses différences. Comparer l’image finale à l’instantané de référence, notamment pour les plages remises à zéro.
 3. **Reprise et intégrité.** Interrompre le transfert contrôlé en laboratoire. Vérifier que la reprise utilise le dernier point confirmé et que l’image finale est identique à celle obtenue sans interruption.
 4. **P2V système complet.** Préparer une VM amorçable, vérifier le démarrage sur un réseau isolé et répéter la bascule sous charge représentative. Mesurer le delta final, la remise en service et le retour arrière avant ouverture aux écritures.
-5. **Qualification.** Étendre les essais à Windows Server 2019, 2022 et 2025. Évaluer ensuite un suivi plus fin des blocs si les mesures montrent que la lecture du delta final limite encore la bascule.
+5. **Qualification.** Étendre les essais à Windows Server 2022, 2019 et 2016 après le pilote 2025. Évaluer ensuite un suivi plus fin des blocs si les mesures montrent que la lecture du delta final limite encore la bascule.
 
 Le cycle local a été vérifié sur un VHD NTFS jetable sous Windows Server 2025. Pour cette charge de test, quatre blocs de 1 Mio ont changé sur une image d’environ 496 Mio. L’image reconstruite a reproduit la seconde capture à l’octet près, et le fichier témoin a été relu après remontage en lecture seule. La qualification sous charge réelle reste à compléter. [Protocole d’essai du volume de données](docs/volume-copy.md) · [Résultats du laboratoire système](docs/system-disk.md#résultats-du-laboratoire-système)
 

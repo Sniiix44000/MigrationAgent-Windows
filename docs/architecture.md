@@ -42,7 +42,7 @@ Un redimensionnement compatible demande un plan de plages explicite. Dans l’es
 
 ### Reprise d’un cycle interrompu
 
-Le contrôleur devra lier chaque lot à la base, à la géométrie et à l’identifiant du cliché. Pour un même cliché, la reprise devra utiliser le dernier lot confirmé après écriture durable. Un lot dont la confirmation manque peut être rejoué aux mêmes offsets. Si le cliché a expiré, comparer les empreintes du nouveau cliché à celles du clone partiel. Cette comparaison couvre aussi les blocs qui ont retrouvé la valeur de la base depuis le premier cliché. Si son identité ou sa géométrie est incertaine, recréer le candidat à partir de la génération validée. La reprise sur clone partiel reste à qualifier. Le récepteur HTTPS et sa reprise de transfert de fichiers suivent un protocole distinct. [Transfert réseau](network-transfer.md)
+Le contrôleur devra lier chaque lot à la base, à la géométrie et à l’identifiant du cliché. Pour un même cliché, la reprise devra utiliser le dernier lot confirmé après écriture durable. Un lot dont la confirmation manque peut être rejoué aux mêmes offsets. Pour le pilote, recréer le candidat à partir de la génération validée si le cliché a expiré ou si l’identité du candidat est incertaine. Une optimisation ultérieure pourra comparer le nouveau cliché au clone partiel, y compris pour les blocs revenus à la valeur de la base. La reprise sur clone partiel reste à qualifier. Le récepteur HTTPS et sa reprise de transfert de fichiers suivent un protocole distinct. [Transfert réseau](network-transfer.md)
 
 ### État de la validation
 
@@ -55,3 +55,43 @@ La boucle de laboratoire utilise VSS et la comparaison des blocs en espace utili
 Go est le langage de l’agent, de son API et de l’orchestration. PowerShell 5.1 fournit le collecteur initial. La couche native C++ reste facultative et ciblée sur les appels Win32 et COM. Les contrats de `src/agent/` et `src/vss/` décrivent respectivement le résultat d’une collecte et la durée de vie d’un ensemble d’instantanés. Aucun composant natif n’est chargé par le MVP.
 
 Un futur fournisseur C++ pourra utiliser `DeviceIoControl` avec `IOCTL_DISK_GET_DRIVE_LAYOUT_EX` pour l’inventaire du partitionnement, et encapsuler `IVssBackupComponents` pour VSS. Son intégration devra conserver le schéma d’inventaire et les contrats Go. La gestion des handles, des appartements COM et de la libération des instantanés restera dans la couche native. [Lecture de l’agencement des partitions Win32](https://learn.microsoft.com/windows/win32/api/winioctl/ni-winioctl-ioctl_disk_get_drive_layout_ex)
+
+## Feuille de route du pilote
+
+La première livraison couvre la migration P2V et V2V de Windows Server 2025 x64 vers Proxmox VE sur LVM-thin. Le contrôleur, sa base et le récepteur restent sur site. Le pilote cible un disque système GPT/UEFI non chiffré, des secteurs logiques de 512 octets et une géométrie stable. Windows, les données et les journaux applicatifs résident sur `C:` en NTFS. L’opérateur fixe un budget d’interruption par serveur et pilote la bascule.
+
+| Brique disponible | Référence Git | Suite pour le pilote |
+| --- | --- | --- |
+| Inventaire PowerShell, CLI Go, API locale et schéma v1 | `2f4030f` | Réutiliser le fournisseur pour l’enrôlement et la préparation. |
+| Capture VSS monovolume, image RAW et deltas de blocs | `97cc9aa` | Réutiliser ces primitives dans la session de réplication système. |
+| Transfert HTTPS reprenable de fichiers | `996e3f5` | Conserver le transfert d’artefacts et qualifier les confirmations d’écriture directe sur périphérique bloc. |
+| Reconstruction GPT et delta système hors ligne | `6de2912` | Réutiliser le lecteur GPT et les contrôles sur le chemin direct LVM-thin. |
+| Démarrage isolé sur LVM-thin et relais du cycle interrompu | `9b13da3` | Terminer l’essai du delta direct, puis intégrer le chemin testé. |
+
+### 1. Terminer le laboratoire LVM-thin
+
+- Identifier le cliché, la géométrie et le candidat partiellement écrit. Vérifier les blocs présents avant reprise. Si le cliché a expiré ou que l’état du candidat ne peut être établi, repartir de la génération vérifiée avec une base compatible. Garder cette génération hors ligne.
+- Terminer le delta et la synchronisation des régions hors VSS. Contrôler l’empreinte SHA-256 de NTFS, les deux GPT, les régions d’amorçage et de récupération et le fichier témoin. Démarrer un clone isolé et vérifier Windows, les services et une transaction applicative. Inscrire les résultats et durées dans le relais.
+- Le redimensionnement de `C:` et de WinRE appartient à cet essai de laboratoire. Dans le produit pilote, un changement de géométrie bloque les deltas et demande une nouvelle base. [Relais technique](../HANDOFF.md) · [Résultats du laboratoire](system-disk.md#résultats-du-laboratoire-système)
+
+### 2. Intégrer la réplication système
+
+- Installer l’agent Go comme service Windows, avec enrôlement par code à usage unique et connexion HTTPS sortante authentifiée par certificat. Conserver la CLI et le schéma d’inventaire v1. Utiliser le fournisseur VSS monovolume pour la précopie. L’opérateur confirme l’arrêt des écritures avant la capture finale.
+- Utiliser l’API Proxmox pour les opérations VM et un service local pour les écritures bloc. Le service résout les volumes attribués à la migration. Il vérifie la capacité du pool et réserve l’accès exclusif au candidat LVM-thin. Conserver la génération vérifiée hors ligne pendant le cycle et démarrer les essais sur un clone distinct.
+- Séparer la gestion du transfert de blocs. Le manifeste versionné associe source, cliché, géométrie, génération de base et candidat. Chaque lot porte un numéro stable, les offsets et longueurs et une empreinte SHA-256. Le récepteur confirme après validation, écriture durable et enregistrement du point de reprise. Un lot non confirmé peut être rejoué à l’identique. Si le cliché a expiré ou que l’identité du candidat est incertaine, recréer le candidat depuis la dernière génération vérifiée.
+- Vérifier la plage NTFS, les deux GPT et les régions hors VSS avant de publier une génération. Rejeter les régions hors VSS qui changent pendant leur capture. Tester les coupures avant et après confirmation, le redémarrage du récepteur, l’expiration du cliché, les blocs remis à zéro, la corruption d’un lot, le changement de géométrie et la saturation du pool. La génération précédemment validée doit rester exploitable après chaque échec.
+
+### 3. Livrer le contrôleur et le parcours Web
+
+- Déployer sur Linux un contrôleur Go qui sert l’interface Web et l’API HTTPS `/v1`. Persister migrations, tâches, générations et audit dans PostgreSQL. Chaque opération longue retourne un identifiant. Une demande avec la même clé d’idempotence retrouve la tâche existante. Au redémarrage, réconcilier les tâches avec l’agent et le récepteur avant reprise.
+- Séparer les droits de lecture, de réplication et de bascule. Protéger les secrets côté serveur et exclure des journaux les jetons et le contenu des disques. Tester les droits, les doubles soumissions et la reprise après redémarrage.
+- **Préparer et répliquer.** Sélectionner la source, la VM et le stockage. Vérifier la compatibilité et l’espace. Renseigner le budget, la procédure d’arrêt des écritures, les contrôles métier et la redirection du trafic. Permettre les précopies à la demande ou planifiées. Afficher l’âge de la dernière génération validée, les octets lus, modifiés et transmis et les durées par phase.
+- **Répéter.** Exiger une répétition isolée sous charge représentative, dans le budget. Refaire la répétition si la géométrie ou la configuration de bascule change. Bloquer la bascule si un contrôle obligatoire échoue ou que l’estimation du cycle final dépasse le budget.
+- **Basculer.** L’opérateur autorise la bascule, retire la source du trafic et confirme l’arrêt des écritures. Le contrôleur applique et vérifie le delta final puis démarre la cible avec l’accès de production fermé. L’opérateur valide le service et redirige le trafic. La source reste hors trafic et sans écritures. Mesurer l’interruption entre la dernière transaction réussie sur la source et la première sur la cible, au même point de contrôle client.
+- **Revenir à la source.** Avant l’ouverture des écritures sur la cible, confirmer son isolement et son arrêt ou son blocage en écriture avant de remettre la source en service. Journaliser l’autorisation des écritures de production sur la cible. Dès ce moment, bloquer le retour guidé et exiger une réconciliation des données.
+
+### 4. Qualifier et publier le pilote
+
+- Sur une installation vierge, réussir un cas P2V et un cas V2V. Vérifier l’intégrité, le démarrage isolé, la transaction applicative, le retour avant ouverture des écritures et la bascule dans le budget.
+- Relancer les tests Go, `go vet` et les tests PowerShell d’inventaire. Livrer les binaires, installateurs et procédures d’exploitation et de reprise depuis une même révision Git étiquetée. Vérifier que la branche publiée, le tag et le bundle Git pointent sur la révision livrée.
+- Après le pilote, ajouter les ensembles VSS multivolumes et la validation des writers. Qualifier Windows Server 2022, 2019 puis 2016 par topologie. Traiter BIOS/MBR, Secure Boot, BitLocker, les autres géométries et destinations dans des jalons distincts. Évaluer le suivi des écritures au niveau noyau si le coût des relectures empêche de tenir les budgets mesurés.
