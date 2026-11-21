@@ -15,4 +15,6 @@ Le futur contrôleur exposera une API HTTPS authentifiée à l’interface Web. 
 
 Les longues opérations seront des tâches asynchrones identifiées et consultables par état. Les autorisations de lecture, de démarrage d’une précopie et de validation d’une bascule devront être distinctes. Les demandes réessayées devront conserver un identifiant stable pour éviter les doubles lancements. La bascule restera une action explicite avec journal d’audit et vérification des préconditions.
 
+Le déploiement distant sera une tâche asynchrone réservée au rôle de déploiement. Elle accepte une ou plusieurs sources Windows et reçoit les identifiants administratifs par HTTPS au lancement. L’interface suit la copie sur le partage administratif, l’installation et l’enrôlement par machine. L’état persistant contient la progression et les résultats, avec des erreurs expurgées de tout secret. Les identifiants ne figurent ni dans l’état persistant ni dans les réponses.
+
 [Schéma de l’inventaire v1](../src/inventory/inventory-v1.schema.json)

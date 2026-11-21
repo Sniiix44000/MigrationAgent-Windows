@@ -62,7 +62,7 @@ La première livraison couvre la migration P2V et V2V de Windows Server 2025 x64
 
 | Brique disponible | Référence Git | Suite pour le pilote |
 | --- | --- | --- |
-| Inventaire PowerShell, CLI Go, API locale et schéma v1 | `2f4030f` | Réutiliser le fournisseur pour l’enrôlement et la préparation. |
+| Inventaire PowerShell, CLI Go, API locale et schéma v1 | `2f4030f` | Réutiliser le fournisseur après le déploiement de l’agent et pour la préparation. |
 | Capture VSS monovolume, image RAW et deltas de blocs | `97cc9aa` | Réutiliser ces primitives dans la session de réplication système. |
 | Transfert HTTPS reprenable de fichiers | `996e3f5` | Conserver le transfert d’artefacts et qualifier les confirmations d’écriture directe sur périphérique bloc. |
 | Reconstruction GPT et delta système hors ligne | `6de2912` | Réutiliser le lecteur GPT et les contrôles sur le chemin direct LVM-thin. |
@@ -76,7 +76,7 @@ La première livraison couvre la migration P2V et V2V de Windows Server 2025 x64
 
 ### 2. Intégrer la réplication système
 
-- Installer l’agent Go comme service Windows, avec enrôlement par code à usage unique et connexion HTTPS sortante authentifiée par certificat. Conserver la CLI et le schéma d’inventaire v1. Utiliser le fournisseur VSS monovolume pour la précopie. L’opérateur confirme l’arrêt des écritures avant la capture finale.
+- Distribuer l’agent Go sous forme d’installateur Windows signé qui installe et démarre le service. Après installation, l’agent s’enrôle par code à usage unique et ouvre une connexion HTTPS sortante authentifiée par certificat. Conserver la CLI et le schéma d’inventaire v1. Utiliser le fournisseur VSS monovolume pour la précopie. L’opérateur confirme l’arrêt des écritures avant la capture finale.
 - Utiliser l’API Proxmox pour les opérations VM et un service local pour les écritures bloc. Le service résout les volumes attribués à la migration. Il vérifie la capacité du pool et réserve l’accès exclusif au candidat LVM-thin. Conserver la génération vérifiée hors ligne pendant le cycle et démarrer les essais sur un clone distinct.
 - Séparer la gestion du transfert de blocs. Le manifeste versionné associe source, cliché, géométrie, génération de base et candidat. Chaque lot porte un numéro stable, les offsets et longueurs et une empreinte SHA-256. Le récepteur confirme après validation, écriture durable et enregistrement du point de reprise. Un lot non confirmé peut être rejoué à l’identique. Si le cliché a expiré ou que l’identité du candidat est incertaine, recréer le candidat depuis la dernière génération vérifiée.
 - Vérifier la plage NTFS, les deux GPT et les régions hors VSS avant de publier une génération. Rejeter les régions hors VSS qui changent pendant leur capture. Tester les coupures avant et après confirmation, le redémarrage du récepteur, l’expiration du cliché, les blocs remis à zéro, la corruption d’un lot, le changement de géométrie et la saturation du pool. La génération précédemment validée doit rester exploitable après chaque échec.
@@ -84,7 +84,9 @@ La première livraison couvre la migration P2V et V2V de Windows Server 2025 x64
 ### 3. Livrer le contrôleur et le parcours Web
 
 - Déployer sur Linux un contrôleur Go qui sert l’interface Web et l’API HTTPS `/v1`. Persister migrations, tâches, générations et audit dans PostgreSQL. Chaque opération longue retourne un identifiant. Une demande avec la même clé d’idempotence retrouve la tâche existante. Au redémarrage, réconcilier les tâches avec l’agent et le récepteur avant reprise.
-- Séparer les droits de lecture, de réplication et de bascule. Protéger les secrets côté serveur et exclure des journaux les jetons et le contenu des disques. Tester les droits, les doubles soumissions et la reprise après redémarrage.
+- Séparer les droits de consultation, de déploiement d’agent, de réplication et de bascule. Protéger les secrets côté serveur et exclure des journaux les jetons et le contenu des disques. Tester les droits, les doubles soumissions et la reprise après redémarrage.
+- **Déployer les agents Windows.** L’opérateur sélectionne ou saisit une ou plusieurs machines sources, puis fournit le nom d’utilisateur et le mot de passe d’un compte autorisé à administrer chacune. Le contrôleur vérifie l’accès à `\\hôte\ADMIN$` par SMB et à WinRM sur HTTPS. Il copie l’installateur dans un dossier temporaire sous `ADMIN$`, puis lance l’installation silencieuse sur la machine via WinRM après vérification du paquet. Le succès exige que le service démarre et que l’agent enrôlé se signale au contrôleur. Nettoyer les fichiers temporaires à la fin de l’opération.
+- **Suivre le lot.** Afficher par machine les résultats de la vérification d’accès, de la copie, de l’installation et de l’enrôlement. Un échec sur une machine laisse les autres se poursuivre. Une relance vérifie d’abord si l’agent est déjà installé et enrôlé. Garder les identifiants uniquement en mémoire le temps du déploiement et les exclure des journaux, de l’audit et de la base. Si les identifiants ont été libérés ou perdus lors d’un redémarrage, demander leur ressaisie pour relancer les machines concernées.
 - **Préparer et répliquer.** Sélectionner la source, la VM et le stockage. Vérifier la compatibilité et l’espace. Renseigner le budget, la procédure d’arrêt des écritures, les contrôles métier et la redirection du trafic. Permettre les précopies à la demande ou planifiées. Afficher l’âge de la dernière génération validée, les octets lus, modifiés et transmis et les durées par phase.
 - **Répéter.** Exiger une répétition isolée sous charge représentative, dans le budget. Refaire la répétition si la géométrie ou la configuration de bascule change. Bloquer la bascule si un contrôle obligatoire échoue ou que l’estimation du cycle final dépasse le budget.
 - **Basculer.** L’opérateur autorise la bascule, retire la source du trafic et confirme l’arrêt des écritures. Le contrôleur applique et vérifie le delta final puis démarre la cible avec l’accès de production fermé. L’opérateur valide le service et redirige le trafic. La source reste hors trafic et sans écritures. Mesurer l’interruption entre la dernière transaction réussie sur la source et la première sur la cible, au même point de contrôle client.
@@ -92,6 +94,10 @@ La première livraison couvre la migration P2V et V2V de Windows Server 2025 x64
 
 ### 4. Qualifier et publier le pilote
 
-- Sur une installation vierge, réussir un cas P2V et un cas V2V. Vérifier l’intégrité, le démarrage isolé, la transaction applicative, le retour avant ouverture des écritures et la bascule dans le budget.
+- Sur une installation vierge, déployer depuis l’interface Web sur une machine Windows, puis sur un lot de VM. Tester un mot de passe erroné, un partage inaccessible, une installation interrompue et la relance d’un lot partiellement terminé. Réussir ensuite un cas P2V et un cas V2V. Vérifier l’intégrité, le démarrage isolé, la transaction applicative, le retour avant ouverture des écritures et la bascule dans le budget.
 - Relancer les tests Go, `go vet` et les tests PowerShell d’inventaire. Livrer les binaires, installateurs et procédures d’exploitation et de reprise depuis une même révision Git étiquetée. Vérifier que la branche publiée, le tag et le bundle Git pointent sur la révision livrée.
 - Après le pilote, ajouter les ensembles VSS multivolumes et la validation des writers. Qualifier Windows Server 2022, 2019 puis 2016 par topologie. Traiter BIOS/MBR, Secure Boot, BitLocker, les autres géométries et destinations dans des jalons distincts. Évaluer le suivi des écritures au niveau noyau si le coût des relectures empêche de tenir les budgets mesurés.
+
+### Option ultérieure · Agent source Linux
+
+Prévoir un agent pour migrer des serveurs sources Linux, avec le même parcours de sélection, de déploiement et de suivi Web. Le déploiement pourra utiliser SSH authentifié, puis le gestionnaire de services de la distribution. Le support dépendra des distributions, systèmes de fichiers et méthodes de capture retenus lors de la qualification de cette option. Le pilote reste centré sur les sources Windows.
