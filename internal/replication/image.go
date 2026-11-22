@@ -116,17 +116,25 @@ func Delta(ctx context.Context, dst io.WriteSeeker, base, current Image) (DeltaS
 }
 
 func Apply(ctx context.Context, dst io.Writer, base Image, delta io.Reader) error {
+	_, err := ApplyVerified(ctx, dst, base, delta)
+	return err
+}
+
+// ApplyVerified reconstructs the image and returns its SHA-256 after validating
+// the delta, the base image, and the reconstructed image.
+// The writer may receive data before validation finishes.
+func ApplyVerified(ctx context.Context, dst io.Writer, base Image, delta io.Reader) ([sha256.Size]byte, error) {
 	var header deltaHeader
 	if err := binary.Read(delta, binary.LittleEndian, &header); err != nil {
-		return fmt.Errorf("read delta header: %w", err)
+		return [sha256.Size]byte{}, fmt.Errorf("read delta header: %w", err)
 	}
 	if (header.Magic != deltaMagicV1 && header.Magic != deltaMagicV2) || header.Size <= 0 || header.Size != base.Size() {
-		return errors.New("invalid delta format or incompatible base size")
+		return [sha256.Size]byte{}, errors.New("invalid delta format or incompatible base size")
 	}
 
 	next, err := readOffset(delta, -1, header.Size)
 	if err != nil {
-		return err
+		return [sha256.Size]byte{}, err
 	}
 	baseHash, finalHash := sha256.New(), sha256.New()
 	err = scan(ctx, base, func(offset int64, data []byte) error {
@@ -145,15 +153,15 @@ func Apply(ctx context.Context, dst io.Writer, base Image, delta io.Reader) erro
 		return err
 	})
 	if err != nil {
-		return err
+		return [sha256.Size]byte{}, err
 	}
 	if !bytes.Equal(header.Base[:], baseHash.Sum(nil)) {
-		return errors.New("base image SHA-256 does not match the delta")
+		return [sha256.Size]byte{}, errors.New("base image SHA-256 does not match the delta")
 	}
 	if !bytes.Equal(header.Final[:], finalHash.Sum(nil)) {
-		return errors.New("final image SHA-256 does not match the delta")
+		return [sha256.Size]byte{}, errors.New("final image SHA-256 does not match the delta")
 	}
-	return nil
+	return header.Final, nil
 }
 
 func readDeltaBlock(delta io.Reader, data []byte, version2 bool) error {

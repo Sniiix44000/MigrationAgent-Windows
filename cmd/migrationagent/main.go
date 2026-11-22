@@ -23,11 +23,13 @@ func main() {
 func run(ctx context.Context, args []string, stdout, stderr io.Writer, provider inventory.Provider) int {
 	if len(args) > 0 {
 		switch args[0] {
+		case "snapshot-info":
+			return runSnapshotInfo(ctx, args[1:], stdout, stderr)
 		case "capture", "delta", "apply":
 			return runCopy(ctx, args, stdout, stderr)
 		case "send", "receive":
 			return runTransfer(ctx, args, stdout, stderr)
-		case "gpt-info", "gpt-extract", "gpt-assemble", "gpt-delta", "gpt-apply", "gpt-apply-direct":
+		case "gpt-info", "gpt-extract", "gpt-partition-hash", "gpt-assemble", "gpt-delta", "gpt-apply", "gpt-apply-direct":
 			return runSystemDisk(ctx, args, stdout, stderr)
 		}
 	}
@@ -35,7 +37,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, provider 
 		return serve(ctx, stderr, provider)
 	}
 	if len(args) != 1 || args[0] != "inventory" {
-		fmt.Fprintln(stderr, "Usage: migrationagent <inventory|serve|capture|delta|apply|send|receive|gpt-info|gpt-extract|gpt-assemble|gpt-delta|gpt-apply|gpt-apply-direct>")
+		fmt.Fprintln(stderr, "Usage: migrationagent <inventory|serve|snapshot-info|capture|delta|apply|send|receive|gpt-info|gpt-extract|gpt-partition-hash|gpt-assemble|gpt-delta|gpt-apply|gpt-apply-direct>")
 		return 2
 	}
 

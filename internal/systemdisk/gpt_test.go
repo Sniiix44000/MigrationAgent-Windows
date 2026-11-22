@@ -2,9 +2,12 @@ package systemdisk
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"hash/crc32"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -35,6 +38,7 @@ func TestAssembleGPTReplacesOnlyWindowsVolume(t *testing.T) {
 			}
 			replacement[sector] = 90
 			replacement[2*sector] = 91
+			replacement[4*sector] = 92
 			out := newOutput(t, "reconstructed.raw")
 			if err := Assemble(t.Context(), out, source, layout, 3, bytes.NewReader(replacement)); err != nil {
 				t.Fatal(err)
@@ -68,34 +72,84 @@ func TestAssembleGPTReplacesOnlyWindowsVolume(t *testing.T) {
 			if err != nil || !bytes.Equal(data, expected) {
 				t.Fatalf("applying delta produced a different full disk: %v", err)
 			}
+			if hash, err := PartitionSHA256(t.Context(), bytes.NewReader(data), layout, 3); err != nil || hash != sha256.Sum256(replacement) {
+				t.Fatalf("generation partition hash: %x, %v", hash, err)
+			}
 			if err := Apply(t.Context(), newOutput(t, "bad-delta.raw"), source, layout, 3,
 				bytes.NewReader(patch[:len(patch)-1])); err == nil {
 				t.Fatal("accepted an incomplete partition delta")
 			}
 
 			direct := newOutput(t, "direct.raw")
-			partial := bytes.Clone(disk)
-			partial[windows.Offset+int64(sector)] = 90
-			if _, err := direct.Write(partial); err != nil {
+			if _, err := direct.Write(disk); err != nil {
 				t.Fatal(err)
 			}
-			target := sizeKnownFile{direct, int64(len(partial))}
-			if err := ApplyDirect(t.Context(), target, source, sector, 3, bytes.NewReader(patch[:len(patch)-1])); err == nil {
+			target := sizeKnownFile{direct, int64(len(disk))}
+			baseHash := sha256.Sum256(disk[windows.Offset : windows.Offset+windows.Size])
+			finalHash := sha256.Sum256(replacement)
+			rehearsalHashes := DirectHashes{Final: &finalHash, Target: &baseHash}
+			checkSource := &countedImage{Image: source}
+			statsBefore, err := CheckDirect(t.Context(), target, checkSource, sector, 3, bytes.NewReader(patch), rehearsalHashes)
+			if err != nil || statsBefore.PendingBytes != int64(3*sector) || statsBefore.WrittenBytes != 0 ||
+				statsBefore.DeltaBytes != int64(len(patch)) || statsBefore.VerifiedSHA256 != "" {
+				t.Fatalf("direct preflight: %+v, %v", statsBefore, err)
+			}
+			data, err = os.ReadFile(direct.Name())
+			if err != nil || !bytes.Equal(data, disk) {
+				t.Fatalf("check modified the target: %v", err)
+			}
+			wrongHash := [32]byte{1}
+			if stats, err := ApplyDirect(t.Context(), target, source, sector, 3, bytes.NewReader(patch), DirectHashes{Final: &wrongHash}); err == nil ||
+				!strings.Contains(err.Error(), "expected partition SHA-256") || stats.WrittenBytes != 0 {
+				t.Fatalf("incorrect hash entered the write phase: %+v, %v", stats, err)
+			}
+			if data, err := os.ReadFile(direct.Name()); err != nil || !bytes.Equal(data, disk) {
+				t.Fatalf("hash rejection modified the target: %v", err)
+			}
+			failed := partialWriteTarget{target, int(sector)}
+			if stats, err := ApplyDirect(t.Context(), failed, source, sector, 3, bytes.NewReader(patch), DirectHashes{}); !errors.Is(err, io.ErrShortWrite) ||
+				stats.WrittenBytes != int64(sector) {
+				t.Fatalf("expected partial write: %+v, %v", stats, err)
+			}
+			partial := bytes.Clone(disk)
+			partial[windows.Offset+int64(sector)] = 90
+			if stats, err := ApplyDirect(t.Context(), target, source, sector, 3, bytes.NewReader(patch), rehearsalHashes); !errors.Is(err, ErrUnexpectedTargetSHA256) ||
+				stats.WrittenBytes != 0 {
+				t.Fatalf("rehearsal accepted a partially updated target: %+v, %v", stats, err)
+			}
+			if _, err := ApplyDirect(t.Context(), target, source, sector, 3, bytes.NewReader(patch[:len(patch)-1]), DirectHashes{}); err == nil {
 				t.Fatal("direct apply accepted an incomplete partition delta")
 			}
 			data, err = os.ReadFile(direct.Name())
 			if err != nil || !bytes.Equal(data, partial) {
 				t.Fatalf("failed preflight modified the target: %v", err)
 			}
-			if err := ApplyDirect(t.Context(), target, source, sector, 3, bytes.NewReader(patch)); err != nil {
-				t.Fatal(err)
+			applySource := &countedImage{Image: source}
+			if stats, err := ApplyDirect(t.Context(), target, applySource, sector, 3, bytes.NewReader(patch), DirectHashes{}); err != nil ||
+				stats.PendingBytes != int64(2*sector) || stats.WrittenBytes != int64(2*sector) || len(stats.VerifiedSHA256) != 64 {
+				t.Fatalf("resumed apply: %+v, %v", stats, err)
+			}
+			if applySource.readBytes != checkSource.readBytes {
+				t.Fatalf("application reread the reference: check read %d bytes, apply read %d", checkSource.readBytes, applySource.readBytes)
 			}
 			data, err = os.ReadFile(direct.Name())
 			if err != nil || !bytes.Equal(data, expected) {
 				t.Fatalf("direct apply did not reconstruct the expected disk: %v", err)
 			}
-			if err := ApplyDirect(t.Context(), target, source, sector, 3, bytes.NewReader(patch)); err != nil {
-				t.Fatalf("retry on fully updated target: %v", err)
+			if stats, err := ApplyDirect(t.Context(), target, source, sector, 3, bytes.NewReader(patch), DirectHashes{}); err != nil ||
+				stats.PendingBytes != 0 || stats.WrittenBytes != 0 || len(stats.VerifiedSHA256) != 64 {
+				t.Fatalf("retry on fully updated target: %+v, %v", stats, err)
+			}
+			if stats, err := CheckDirect(t.Context(), target, source, sector, 3, bytes.NewReader(patch), DirectHashes{}); err != nil ||
+				stats.PendingBytes != 0 || len(stats.VerifiedSHA256) != 64 {
+				t.Fatalf("read-only check did not attest the final partition: %+v, %v", stats, err)
+			}
+			if _, err := direct.WriteAt(disk, 0); err != nil {
+				t.Fatal(err)
+			}
+			if stats, err := ApplyDirect(t.Context(), target, source, sector, 3, bytes.NewReader(patch), rehearsalHashes); err != nil ||
+				stats.WrittenBytes != int64(3*sector) || stats.VerifiedSHA256 != hex.EncodeToString(finalHash[:]) {
+				t.Fatalf("rehearsal did not replay the full delta from the original target: %+v, %v", stats, err)
 			}
 
 			replacement[72]++
@@ -112,7 +166,31 @@ type sizeKnownFile struct {
 	size int64
 }
 
+type countedImage struct {
+	Image
+	readBytes int64
+}
+
+func (image *countedImage) ReadAt(data []byte, offset int64) (int, error) {
+	n, err := image.Image.ReadAt(data, offset)
+	image.readBytes += int64(n)
+	return n, err
+}
+
 func (f sizeKnownFile) Size() int64 { return f.size }
+
+type partialWriteTarget struct {
+	sizeKnownFile
+	limit int
+}
+
+func (target partialWriteTarget) WriteAt(data []byte, offset int64) (int, error) {
+	n, err := target.sizeKnownFile.WriteAt(data[:target.limit], offset)
+	if err != nil {
+		return n, err
+	}
+	return n, io.ErrShortWrite
+}
 
 func TestReadLayoutRejectsDamagedBackupGPT(t *testing.T) {
 	disk := fixture(t, 512)

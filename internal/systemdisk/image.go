@@ -3,6 +3,7 @@ package systemdisk
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -22,6 +23,30 @@ func Extract(ctx context.Context, dst *os.File, disk Image, layout Layout, numbe
 		return err
 	}
 	return dst.Truncate(partition.Size)
+}
+
+func PartitionSHA256(ctx context.Context, disk Image, layout Layout, number int) ([sha256.Size]byte, error) {
+	partition, err := layout.Partition(number)
+	if err != nil {
+		return [sha256.Size]byte{}, err
+	}
+	return hashPartition(ctx, disk, partition, make([]byte, 4<<20))
+}
+
+func hashPartition(ctx context.Context, disk Image, partition Partition, buffer []byte) ([sha256.Size]byte, error) {
+	hash := sha256.New()
+	for offset, end := partition.Offset, partition.Offset+partition.Size; offset < end; {
+		if err := ctx.Err(); err != nil {
+			return [sha256.Size]byte{}, err
+		}
+		size := min(int64(len(buffer)), end-offset)
+		if err := readAt(disk, buffer[:size], offset); err != nil {
+			return [sha256.Size]byte{}, err
+		}
+		hash.Write(buffer[:size])
+		offset += size
+	}
+	return [sha256.Size]byte(hash.Sum(nil)), ctx.Err()
 }
 
 func Assemble(ctx context.Context, dst *os.File, disk Image, layout Layout, number int, replacement Image) error {

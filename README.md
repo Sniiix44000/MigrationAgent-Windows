@@ -6,6 +6,8 @@ MigrationAgent-Windows est un agent Go conçu pour migrer un serveur physique Wi
 
 **MVP disponible.** Inventaire en lecture seule via PowerShell 5.1, CLI Go et API HTTP locale, avec un même schéma JSON versionné. Le prototype capture un volume NTFS de données via VSS, produit une image RAW et reconstruit une nouvelle image à partir d’un delta. Les artefacts peuvent être envoyés à un récepteur HTTPS et le transfert reprend après une coupure. [Laboratoire de copie à chaud](docs/volume-copy.md) · [Transfert réseau](docs/network-transfer.md)
 
+Le contrôleur Web suit l’inventaire, la précopie, la répétition et la bascule. Lancer `go run ./cmd/migrationcontroller -demo` pour essayer le parcours localement. Le mode réel utilise PostgreSQL, HTTPS et les adaptateurs configurés sur le site. [Contrôleur Web](docs/controller-web.md)
+
 Les commandes delta et gpt-delta produisent des fichiers MAWDLT02. Chaque bloc modifié est stocké en gzip si cela réduit sa taille, ou en brut dans le cas contraire. Le champ storedBytes donne la taille du fichier. Les commandes apply et gpt-apply lisent également les anciens fichiers MAWDLT01.
 
 Sous Linux, `gpt-apply-direct` applique les deux formats de delta sur un volume
@@ -16,6 +18,20 @@ pendant toute l'opération. Le volume doit avoir la même taille que la référe
 ```sh
 migrationagent gpt-apply-direct -disk reference.raw -partition 3 -delta windows.delta -target /dev/pve/vm-127-disk-0
 ```
+
+Ajoutez `-check` pour ouvrir le volume en lecture seule et valider la cible
+sans écrire. La VM cible doit aussi être arrêtée pendant ce contrôle.
+Le rapport JSON indique la taille du delta, les octets à réécrire par secteurs
+(`pendingBytes`), les octets écrits et les durées en millisecondes pour le contrôle,
+l'écriture, la synchronisation et la vérification. Après application, il donne
+aussi le SHA-256 relu sur la partition cible. L'agent regroupe les secteurs
+contigus qui diffèrent et ne réécrit pas ceux qui sont déjà à jour.
+
+Pendant le contrôle intégré à l'application, l'agent prépare les secteurs à
+écrire dans un fichier temporaire privé. Sous Linux, prévoyez dans `TMPDIR`
+la place pour `pendingBytes` et 16 octets par plage contiguë. Le fichier est
+supprimé lorsque la commande se termine normalement ou renvoie une erreur.
+`-check` ne crée pas ce fichier.
 
 Adaptez le numéro de partition, le chemin du volume et, pour un disque à secteurs
 logiques de 4 Kio, ajoutez `-sector-size 4096`. La commande vérifie le delta et
