@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Contrôleur de migration</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <aside class="rail">
+    <div class="brand"><span aria-hidden="true">⇄</span> MigrationAgent</div>
+    <nav aria-label="Navigation">
+      <a href="#migrations" class="active"><span aria-hidden="true">▦</span> Migrations</a>
+      <a href="#journal"><span aria-hidden="true">≡</span> Journal</a>
+    </nav>
+    <div class="rail-footer"><span class="lamp"></span><span id="connection">Connexion au contrôleur</span></div>
+  </aside>
+  <main>
+    <header class="masthead">
+      <div><p class="eyebrow">Contrôleur</p><h1 id="migrations">Migrations</h1></div>
+      <button id="create" class="primary" type="button" hidden>+ Nouvelle migration</button>
+    </header>
+    <div id="mode" class="notice" hidden><strong>Mode simulation</strong><span>Aucune machine n’est contactée.</span><button id="example" type="button">Créer un exemple</button></div>
+    <p id="error" class="error" role="alert" hidden></p>
+    <div id="workspace" class="workspace">
+      <section class="inventory" aria-labelledby="list-title">
+        <div class="section-head"><h2 id="list-title">Migrations</h2><span id="count" class="count">0</span></div>
+        <div id="list"></div>
+      </section>
+      <section id="detail" aria-label="Détail de la migration" class="detail"></section>
+    </div>
+    <section id="journal" class="journal" aria-labelledby="journal-title">
+      <div class="section-head"><h2 id="journal-title">Journal des opérations</h2></div>
+      <div id="history"></div>
+    </section>
+  </main>
+  <dialog id="migration-dialog">
+    <form id="migration-form">
+      <div class="section-head"><h2 id="migration-dialog-title">Nouvelle migration</h2><button type="button" class="close" data-close="migration-dialog" aria-label="Fermer">×</button></div>
+      <label>Nom<input name="name" required maxlength="160" placeholder="Serveur de fichiers"></label>
+      <label>Source Windows<input name="source" required maxlength="160" placeholder="windows-lab.example"></label>
+      <label>Cible Proxmox<input name="target" required maxlength="160" placeholder="pve-lab / VM 127"></label>
+      <label>Stockage cible<input name="storage" required maxlength="160" placeholder="local-lvm"></label>
+      <div class="fields">
+        <label>Budget de coupure (s)<input type="number" name="budgetSeconds" min="1" max="86400" value="1200" required></label>
+        <label>Précopie chaque (min)<input type="number" name="intervalMinutes" min="0" max="10080" value="0" required><small>0 pour une précopie manuelle</small></label>
+      </div>
+      <details class="procedures">
+        <summary>Procédures de bascule</summary>
+        <label>Arrêt des écritures<textarea name="fence" maxlength="1200" rows="2"></textarea></label>
+        <label>Validation du service<textarea name="validate" maxlength="1200" rows="2"></textarea></label>
+        <label>Redirection du trafic<textarea name="traffic" maxlength="1200" rows="2"></textarea></label>
+      </details>
+      <button class="primary" type="submit" id="migration-submit">Créer la migration</button>
+    </form>
+  </dialog>
+  <dialog id="deploy-dialog">
+    <form id="deploy-form">
+      <div class="section-head"><h2>Déployer l’agent</h2><button type="button" class="close" data-close="deploy-dialog" aria-label="Fermer">×</button></div>
+      <label>Compte Windows<input name="username" required autocomplete="username" maxlength="160"></label>
+      <label>Mot de passe<input name="password" type="password" required autocomplete="current-password" maxlength="1024"></label>
+      <button class="primary" type="submit">Démarrer le déploiement</button>
+    </form>
+  </dialog>
+</body>
+</html>

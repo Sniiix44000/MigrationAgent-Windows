@@ -1,0 +1,373 @@
+package controller
+
+import (
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"embed"
+	"encoding/json"
+	"errors"
+	"io"
+	"io/fs"
+	"mime"
+	"net/http"
+	"sort"
+	"strings"
+	"time"
+)
+
+//go:embed web/*
+var assets embed.FS
+
+type Account struct {
+	Password string
+	Role     string
+}
+
+type actor struct{ name, role string }
+
+func (a actor) can(role string) bool { return a.role == role || a.role == "admin" }
+
+type Dashboard struct {
+	Simulation bool               `json:"simulation"`
+	Role       string             `json:"role"`
+	Migrations []*Migration       `json:"migrations"`
+	Jobs       []*Job             `json:"jobs"`
+	Audit      []Event            `json:"audit"`
+	Workflows  map[string][]Phase `json:"workflows"`
+}
+
+type migrationInput struct {
+	Name            string     `json:"name"`
+	Source          string     `json:"source"`
+	Target          string     `json:"target"`
+	Storage         string     `json:"storage"`
+	BudgetSeconds   int        `json:"budgetSeconds"`
+	IntervalMinutes int        `json:"intervalMinutes"`
+	Procedures      Procedures `json:"procedures"`
+}
+
+type requestJob struct {
+	Kind        string       `json:"kind"`
+	Credentials *Credentials `json:"credentials,omitempty"`
+}
+
+var jobRoles = map[string]string{"inventory": "replicate", "deploy": "deploy", "precopy": "replicate", "rehearsal": "replicate", "cutover": "cutover", "rollback": "cutover"}
+
+func NewHandler(e *Engine, accounts map[string]Account, anonymousDemo bool) http.Handler {
+	mux := http.NewServeMux()
+	content, _ := fs.Sub(assets, "web")
+	mux.Handle("GET /", http.FileServerFS(content))
+	mux.HandleFunc("GET /v1/health", func(w http.ResponseWriter, r *http.Request) {
+		if err := e.store.View(r.Context(), func(*state) error { return nil }); err != nil {
+			respond(w, http.StatusServiceUnavailable, map[string]string{"status": "unavailable"})
+			return
+		}
+		respond(w, http.StatusOK, map[string]string{"status": "ok"})
+	})
+	mux.HandleFunc("GET /v1/dashboard", func(w http.ResponseWriter, r *http.Request) {
+		a, _ := authenticate(r, accounts, anonymousDemo)
+		out := Dashboard{Simulation: e.simulation, Role: a.role, Workflows: workflows, Migrations: []*Migration{}, Jobs: []*Job{}, Audit: []Event{}}
+		err := e.store.View(r.Context(), func(s *state) error {
+			for _, m := range s.Migrations {
+				out.Migrations = append(out.Migrations, m)
+			}
+			for _, j := range s.Jobs {
+				out.Jobs = append(out.Jobs, j)
+			}
+			out.Audit = append(out.Audit, s.Audit[max(0, len(s.Audit)-30):]...)
+			return nil
+		})
+		if err != nil {
+			sendError(w, err)
+			return
+		}
+		sort.Slice(out.Migrations, func(i, j int) bool { return out.Migrations[i].CreatedAt.After(out.Migrations[j].CreatedAt) })
+		sort.Slice(out.Jobs, func(i, j int) bool { return out.Jobs[i].StartedAt.After(out.Jobs[j].StartedAt) })
+		respond(w, http.StatusOK, out)
+	})
+	mux.HandleFunc("POST /v1/migrations", func(w http.ResponseWriter, r *http.Request) {
+		a, _ := authenticate(r, accounts, anonymousDemo)
+		if !a.can("replicate") {
+			sendError(w, errForbidden)
+			return
+		}
+		var input migrationInput
+		if !decode(w, r, &input) {
+			return
+		}
+		now := time.Now().UTC()
+		m := &Migration{ID: rand.Text(), Name: input.Name, Source: input.Source, Target: input.Target, Storage: input.Storage, BudgetSeconds: input.BudgetSeconds, IntervalMinutes: input.IntervalMinutes, Procedures: input.Procedures, CreatedAt: now}
+		if err := checkMigration(m); err != nil {
+			sendError(w, err)
+			return
+		}
+		if m.IntervalMinutes > 0 {
+			next := now.Add(time.Duration(m.IntervalMinutes) * time.Minute)
+			m.NextCopyAt = &next
+		}
+		err := e.store.Update(r.Context(), func(s *state) error {
+			for _, other := range s.Migrations {
+				if strings.EqualFold(other.Source, m.Source) || strings.EqualFold(other.Target, m.Target) {
+					return problem{"la source ou la cible est déjà attribuée à une migration"}
+				}
+			}
+			s.Migrations[m.ID] = m
+			s.Audit = append(s.Audit, Event{At: now, Actor: a.name, Step: m.ID, Action: "migration_created"})
+			return nil
+		})
+		if err != nil {
+			sendError(w, err)
+			return
+		}
+		respond(w, http.StatusCreated, m)
+	})
+	mux.HandleFunc("PUT /v1/migrations/{id}", func(w http.ResponseWriter, r *http.Request) {
+		a, _ := authenticate(r, accounts, anonymousDemo)
+		if !a.can("replicate") {
+			sendError(w, errForbidden)
+			return
+		}
+		var input migrationInput
+		if !decode(w, r, &input) {
+			return
+		}
+		var m *Migration
+		err := e.store.Update(r.Context(), func(s *state) error {
+			m = s.Migrations[r.PathValue("id")]
+			if m == nil {
+				return errMissing
+			}
+			if m.ActiveJob != "" || m.SourceFenced || m.ProductionOnTarget {
+				return problem{"la migration est active ou a déjà basculé"}
+			}
+			if m.Source != input.Source || m.Target != input.Target || m.Storage != input.Storage {
+				return problem{"les paramètres de disque d’une migration sont fixes"}
+			}
+			now := time.Now().UTC()
+			if m.Procedures != input.Procedures {
+				m.LastRehearsal = nil
+			}
+			if m.IntervalMinutes != input.IntervalMinutes {
+				m.NextCopyAt = nil
+				if input.IntervalMinutes > 0 {
+					next := now.Add(time.Duration(input.IntervalMinutes) * time.Minute)
+					m.NextCopyAt = &next
+				}
+			}
+			m.Name, m.BudgetSeconds, m.IntervalMinutes, m.Procedures = input.Name, input.BudgetSeconds, input.IntervalMinutes, input.Procedures
+			if err := checkMigration(m); err != nil {
+				return err
+			}
+			s.Audit = append(s.Audit, Event{At: now, Actor: a.name, Step: m.ID, Action: "migration_updated"})
+			return nil
+		})
+		if err != nil {
+			sendError(w, err)
+			return
+		}
+		respond(w, http.StatusOK, m)
+	})
+	mux.HandleFunc("POST /v1/migrations/{id}/jobs", func(w http.ResponseWriter, r *http.Request) {
+		a, _ := authenticate(r, accounts, anonymousDemo)
+		var input requestJob
+		if !decode(w, r, &input) {
+			return
+		}
+		role, known := jobRoles[input.Kind]
+		if !known {
+			sendError(w, problem{"opération inconnue"})
+			return
+		}
+		if !a.can(role) {
+			sendError(w, errForbidden)
+			return
+		}
+		key := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
+		if key == "" || len(key) > 100 || strings.Contains(key, "|") {
+			sendError(w, problem{"clé d’idempotence requise"})
+			return
+		}
+		if input.Credentials != nil && (input.Kind != "deploy" || len(input.Credentials.Username) > 160 || len(input.Credentials.Password) > 1024) {
+			sendError(w, problem{"identifiants invalides"})
+			return
+		}
+		var job *Job
+		var retained bool
+		err := e.store.Update(r.Context(), func(s *state) error {
+			m := s.Migrations[r.PathValue("id")]
+			if m == nil {
+				return errMissing
+			}
+			if existing := s.Requests[requestKey(m.ID, input.Kind, key, a.name)]; existing != "" {
+				job = s.Jobs[existing]
+				return nil
+			}
+			if err := permitted(m, input.Kind); err != nil {
+				return err
+			}
+			if input.Kind == "cutover" && !e.simulation && (strings.TrimSpace(m.Procedures.Fence) == "" || strings.TrimSpace(m.Procedures.Validate) == "" || strings.TrimSpace(m.Procedures.Traffic) == "") {
+				return problem{"renseigner les procédures de bascule avant de démarrer"}
+			}
+			if err := e.ready(input.Kind); err != nil {
+				return err
+			}
+			if input.Kind == "deploy" && !e.simulation && (input.Credentials == nil || input.Credentials.Username == "" || input.Credentials.Password == "") {
+				return problem{"identifiants Windows requis"}
+			}
+			job = e.start(s, m, input.Kind, key, a.name, time.Now().UTC())
+			if input.Credentials != nil {
+				e.secrets.Store(job.ID, input.Credentials)
+				retained = true
+			}
+			return nil
+		})
+		if err != nil {
+			if retained {
+				e.secrets.Delete(job.ID)
+			}
+			sendError(w, err)
+			return
+		}
+		e.signal()
+		respond(w, http.StatusAccepted, job)
+	})
+	mux.HandleFunc("POST /v1/jobs/{id}/decision", func(w http.ResponseWriter, r *http.Request) {
+		a, _ := authenticate(r, accounts, anonymousDemo)
+		var input struct {
+			Step          string     `json:"step"`
+			Action        string     `json:"action"`
+			TransactionAt *time.Time `json:"transactionAt,omitempty"`
+		}
+		if !decode(w, r, &input) {
+			return
+		}
+		var job *Job
+		err := e.store.Update(r.Context(), func(s *state) error {
+			job = s.Jobs[r.PathValue("id")]
+			if job == nil {
+				return errMissing
+			}
+			if !a.can(jobRoles[job.Kind]) {
+				return errForbidden
+			}
+			steps := workflows[job.Kind]
+			if job.Step >= len(steps) || steps[job.Step].Key != input.Step {
+				return problem{"l’étape a déjà changé"}
+			}
+			m := s.Migrations[job.MigrationID]
+			now := time.Now().UTC()
+			switch input.Action {
+			case "confirm":
+				if job.State != "waiting" {
+					return problem{"cette étape n’attend pas de validation"}
+				}
+				return job.advance(m, now, a.name, input.TransactionAt)
+			case "retry":
+				if job.State != "reconcile" || input.TransactionAt != nil {
+					return problem{"aucune étape interrompue à réconcilier"}
+				}
+				// The operator verifies the external state before explicitly rerunning.
+				job.State, job.Failure = "queued", ""
+				job.record(now, a.name, input.Step, "safe_retry_confirmed")
+			case "abort":
+				if job.State != "waiting" && job.State != "queued" && job.State != "reconcile" || input.TransactionAt != nil {
+					return problem{"l’étape est en cours ou déjà terminée"}
+				}
+				if input.Step == "open_traffic" {
+					return problem{"confirmer l’ouverture du trafic ou sa fermeture avant le retour"}
+				}
+				job.record(now, a.name, input.Step, "abort_requested")
+				if job.Kind == "rehearsal" && (input.Step == "boot_rehearsal" || input.Step == "validate_rehearsal" || input.Step == "stop_rehearsal") {
+					job.CancelAfterCleanup, job.Failure = true, ""
+					job.Step = len(steps) - 1
+					job.enter(m, now)
+					return nil
+				}
+				job.fail(m, now, "opération arrêtée par l’opérateur")
+			case "traffic_closed":
+				if job.State != "waiting" || input.Step != "open_traffic" || input.TransactionAt != nil {
+					return problem{"aucune mise en trafic à annuler"}
+				}
+				job.record(now, a.name, input.Step, "target_writes_never_opened")
+				job.fail(m, now, "l’opérateur confirme que les écritures cible sont restées fermées")
+			default:
+				return problem{"décision inconnue"}
+			}
+			return nil
+		})
+		if err != nil {
+			sendError(w, err)
+			return
+		}
+		if job.State == "failed" {
+			e.secrets.Delete(job.ID)
+		}
+		e.signal()
+		respond(w, http.StatusOK, job)
+	})
+
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		if _, ok := authenticate(r, accounts, anonymousDemo); !ok {
+			w.Header().Set("WWW-Authenticate", `Basic realm="Migration Controller", charset="UTF-8"`)
+			respond(w, http.StatusUnauthorized, map[string]string{"error": "authentification requise"})
+			return
+		}
+		if (r.Method == "POST" || r.Method == "PUT") && r.Header.Get("Sec-Fetch-Site") == "cross-site" {
+			sendError(w, errForbidden)
+			return
+		}
+		mux.ServeHTTP(w, r)
+	})
+}
+
+func authenticate(r *http.Request, accounts map[string]Account, demo bool) (actor, bool) {
+	if demo {
+		return actor{name: "demo", role: "admin"}, true
+	}
+	username, password, basic := r.BasicAuth()
+	account, exists := accounts[username]
+	got, expected := sha256.Sum256([]byte(password)), sha256.Sum256([]byte(account.Password))
+	ok := subtle.ConstantTimeCompare(got[:], expected[:]) == 1
+	return actor{name: username, role: account.Role}, basic && exists && ok && account.Password != ""
+}
+
+func decode(w http.ResponseWriter, r *http.Request, v any) bool {
+	content, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if content != "application/json" {
+		respond(w, http.StatusUnsupportedMediaType, map[string]string{"error": "corps JSON requis"})
+		return false
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(v); err != nil || decoder.Decode(new(any)) != io.EOF {
+		respond(w, http.StatusBadRequest, map[string]string{"error": "corps JSON invalide"})
+		return false
+	}
+	return true
+}
+
+func sendError(w http.ResponseWriter, err error) {
+	code, text := http.StatusInternalServerError, "erreur interne du contrôleur"
+	var p problem
+	switch {
+	case errors.Is(err, errMissing):
+		code, text = http.StatusNotFound, err.Error()
+	case errors.Is(err, errForbidden):
+		code, text = http.StatusForbidden, err.Error()
+	case errors.As(err, &p):
+		code, text = http.StatusConflict, p.Error()
+	}
+	respond(w, code, map[string]string{"error": text})
+}
+
+func respond(w http.ResponseWriter, code int, value any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(value)
+}

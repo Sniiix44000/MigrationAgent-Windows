@@ -13,6 +13,7 @@ import (
 
 	"migrationagent-windows/internal/blockreader"
 	"migrationagent-windows/internal/replication"
+	"migrationagent-windows/internal/systemdisk"
 	"migrationagent-windows/internal/vss"
 )
 
@@ -23,9 +24,11 @@ func runCopy(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	output := flags.String("output", "", "new output file")
 	base := flags.String("base", "", "base RAW image")
 	var volume, current, delta *string
+	var completeNTFSTail *bool
 	switch command {
 	case "capture":
 		volume = flags.String("volume", "", "NTFS data drive letter")
+		completeNTFSTail = flags.Bool("complete-ntfs-tail", false, "complete a verified GPT NTFS partition tail using its reference")
 	case "delta":
 		current = flags.String("current", "", "current RAW image")
 	case "apply":
@@ -38,6 +41,7 @@ func runCopy(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if flags.NArg() != 0 || *output == "" || (volume != nil && *volume == "") ||
+		(completeNTFSTail != nil && *completeNTFSTail && *base == "") ||
 		(current != nil && (*current == "" || *base == "")) || (delta != nil && (*delta == "" || *base == "")) {
 		flags.Usage()
 		return 2
@@ -61,6 +65,7 @@ func runCopy(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 
 	var stats replication.DeltaStats
+	var partitionTailBytes int64
 	err := publishFile(*output, func(file *os.File) error {
 		if volume != nil && *base == "" {
 			return withSnapshot(ctx, volumePath, stderr, func(source blockreader.Reader) error {
@@ -92,7 +97,15 @@ func runCopy(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			return err
 		default:
 			return withSnapshot(ctx, volumePath, stderr, func(source blockreader.Reader) error {
-				stats, err = replication.Delta(ctx, file, original, source)
+				var current replication.Image = source
+				if *completeNTFSTail {
+					current, err = systemdisk.CompleteNTFSSnapshot(original, source, source.Alignment())
+					if err != nil {
+						return err
+					}
+					partitionTailBytes = current.Size() - source.Size()
+				}
+				stats, err = replication.Delta(ctx, file, original, current)
 				return err
 			})
 		}
@@ -102,7 +115,11 @@ func runCopy(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
-	if err := json.NewEncoder(stdout).Encode(stats); err != nil {
+	result := struct {
+		replication.DeltaStats
+		PartitionTailBytes int64 `json:"partitionTailBytes,omitempty"`
+	}{stats, partitionTailBytes}
+	if err := json.NewEncoder(stdout).Encode(result); err != nil {
 		fmt.Fprintln(stderr, "migrationagent:", err)
 		return 1
 	}

@@ -39,6 +39,14 @@ Sur la cible, appliquer le delta au disque complet déjà reçu. Le lecteur vér
 
 Pour le cycle suivant, la source et la cible doivent utiliser la même génération confirmée. `gpt-apply` produit un nouveau fichier disque à chaque application. Pour le chemin direct sur périphérique bloc, le laboratoire utilise un clone LVM-thin et contrôle la GPT sur ce périphérique avec `sgdisk -v`. [Générations sur LVM-thin](architecture.md#générations-sur-lvm-thin) · [Transfert des fichiers et reprise réseau](network-transfer.md)
 
+## Contrôler la taille du cliché et l’empreinte attendue
+
+Sous Windows, `migrationagent snapshot-info -snapshot <périphérique VSS>` interroge un cliché existant. Il indique la taille du périphérique, la géométrie NTFS et si le dernier secteur est identique au secteur d’amorçage principal. Une mesure du volume monté ne détermine pas la longueur lisible du cliché. [Contrôleur Web](controller-web.md#capture-vss-et-transfert-du-delta-windows)
+
+Pour un candidat LVM, `gpt-apply-direct -expected-sha256 <empreinte>` exige que l’image validée par le delta ait cette empreinte avant la première écriture. En mode `-check`, le rapport fournit `verifiedSha256` si tous les secteurs du candidat concordent déjà avec le résultat validé. `gpt-partition-hash` calcule la même empreinte à partir d’une partition d’un fichier RAW GPT, sans en extraire une copie.
+
+Pour rejouer un delta depuis une référence donnée, ajouter `-expected-target-sha256 <empreinte-de-départ>`. Le contrôle mesure l’empreinte de la partition cible pendant la lecture préalable. Une empreinte différente renvoie le code 3 avant toute écriture.
+
 ## Vérifier le démarrage sous Proxmox
 
 1. Créer une VM de **laboratoire** à l’arrêt, sans interface réseau, avec un firmware OVMF et un disque de variables EFI.
@@ -53,6 +61,10 @@ Pour le cycle suivant, la source et la cible doivent utiliser la même générat
 | Copie initiale | Disque GPT de 80 Gio vérifié par SHA-256. La réplique a atteint le bureau Windows en réseau isolé. |
 | Delta à chaud sur clone RAW | 32 595 blocs différents sur 80 902 comparés. 7,90 Go compressés transférés. Empreinte de la plage VSS, GPT et fichier témoin vérifiés. |
 | Démarrage depuis un clone LVM-thin | Disque de référence identique à l’image RAW vérifiée. Un clone isolé a atteint l’écran de verrouillage Windows. |
+| Commande Go sur LVM classique et LVM-thin | Même disque GPT synthétique de 64 Mio sur les deux volumes. Le contrôle annonce 1 536 octets à écrire et l’application écrit exactement ce volume. Après simulation d’une interruption par écriture préalable d’un secteur, la reprise écrit les 1 024 octets restants. Une relance écrit zéro octet. Le contenu intégral des deux disques correspond au résultat attendu. |
+| Commande Go sur une image Windows de 64 Gio | Sur F-LOCAL en LVM-thin, copie initiale en 4 min 7 s et contrôle en lecture seule en 16 min 55 s. Le delta MAWDLT01 de 72 352 376 octets a entraîné 67 109 376 octets d’écritures. Application en 33 min 49 s, dont 16 min 30 s de contrôle, 11 min 52 s pour la passe d’écriture et 5 min 27 s pour la vérification. SHA-256 NTFS et GPT validés. Le groupe de volumes disposait de 45,77 Gio libres en LVM classique, ce qui a limité ce test Windows au LVM-thin. |
+| Commande Go avec préparation des secteurs | Sur F-LOCAL en LVM-thin, application du même delta à la même image en 17 min 26 s, soit 48 % de moins. Contrôle préalable en 11 min 58 s, écriture en 56 ms, synchronisation en 363 ms et vérification en 5 min 28 s. Les 67 109 376 octets écrits, le SHA-256 NTFS et la GPT ont été vérifiés. La copie initiale a pris 3 min 33 s et le volume temporaire a été supprimé. |
+| Démarrage de l’image Windows après le delta Go | La VM 128, sans interface réseau, a atteint l’écran de configuration initiale de Windows. Cet écran était visible lors du contrôle de la console 3 min 46 s après la demande de démarrage. |
 | Delta direct repris sur LVM-thin | 36 673 blocs corrigés sur 80 804 comparés. 16,96 Go compressés pour 38,45 Go bruts. SHA-256 NTFS, GPT et fichier témoin vérifiés. Démarrage isolé jusqu’à l’écran de verrouillage Windows. |
 
 Après le redimensionnement de `C:` et de WinRE, le script de laboratoire a vérifié l’offset et la nouvelle taille de `C:`, la limite de lecture du cliché et la présence du secteur d’amorçage NTFS de secours. La validation du prochain démarrage dépend de l’achèvement du delta, du contrôle des régions hors VSS et de la vérification des deux GPT. La qualification des applications et la durée de la bascule restent à mesurer.

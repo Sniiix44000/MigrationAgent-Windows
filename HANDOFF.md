@@ -2,10 +2,30 @@
 
 **Objectif** — Répéter la précopie d’un disque système Windows GPT/UEFI vers l’hyperviseur cible, puis mesurer une bascule de laboratoire. La source est un Windows Server 2025 sous VMware avec un disque GPT de 80 Gio, des secteurs logiques de 512 octets et `C:` en partition 3.
 
+## Reprendre ici
+
+**État au 22 novembre 2026.** Le contrôleur Web gère les précopies, les répétitions, les bascules et les retours avec PostgreSQL. Le raccordement VSS/HTTPS et la reprise PostgreSQL ont été vérifiés localement. Le pilotage de Proxmox par le contrôleur reste à qualifier sur le site.
+
+- **Dépôt.** Branche `codex/feuille-de-route-pilote`, dernier commit publié connu `04bfdba`. Le développement récent et ce handoff sont dans les modifications locales.
+- **Labo.** La VM 122 est la référence à l’arrêt. La VM 127 est le candidat actif sur `vmbr0` en DHCP, avec `sata0` sur `F-SSD02:vm-127-disk-0`. Prévoir une VM de répétition dédiée, son propre volume et un réseau isolé.
+- **Générations.** La référence tourne après chaque précopie vérifiée. La capture finale repart de la dernière génération validée. Après interruption d’une action externe, l’opérateur réconcilie le travail avec son identifiant d’origine.
+- **Proxmox.** L’adaptateur vérifie le volume attaché, l’arrêt de la VM, l’isolement réseau et l’empreinte attendue. Le démarrage cible en bascule exige aussi la mise à l’écart de la source. Le pilotage des VM a été testé avec des commandes simulées.
+- **Répétition après reprise.** Déployer l’adaptateur Proxmox et l’agent Linux issus de la même version locale. La répétition vérifie maintenant l’empreinte de départ avant toute écriture et relève les octets qu’elle écrit. Les tests locaux simulent une reprise après une écriture partielle.
+- **Écart de 4 Kio.** Windows remonte 84 729 131 008 octets pour le volume NTFS. La partition GPT et le périphérique VSS conservé font tous deux 84 729 135 104 octets. La fin de la partition contient sept secteurs nuls et le secteur de secours NTFS. Ce dernier est lisible dans le cliché et correspond au secteur principal. La cause de l’ancienne mesure de troncature reste à établir. Sur chaque nouveau cliché à qualifier, relever la longueur du périphérique et `backupBootMatches` avec `snapshot-info`.
+
+### Première qualification sur site
+
+1. Configurer les adaptateurs avec une cible de précopie arrêtée et isolée, et une VM de répétition distincte avec son propre volume. Lancer le précontrôle sur la cible de précopie. La VM 127 décrite ci-dessus est active sur `vmbr0` et ne satisfait pas ces contrôles dans cet état.
+2. Exécuter deux précopies et vérifier la chaîne d’empreintes. Relancer un transfert terminé et vérifier qu’il transmet zéro octet.
+3. Rejouer le dernier delta vérifié sur la VM dédiée. Relever les durées par étape et les octets écrits. Vérifier le démarrage Windows et le fichier témoin, puis confirmer l’arrêt de la VM de répétition.
+4. Lors d’un créneau convenu, mesurer la durée de bascule entre le clic sur **Basculer la VM** et l’état **Bascule terminée**. Mesurer aussi l’interruption applicative depuis un client distinct, entre la dernière transaction source réussie et la première transaction cible réussie. Les 30,023 s ont été mesurées pour une transaction sur VHD en local. Les essais SMB/NTLM directs entre les clones ont échoué avec les événements 6167.
+
+[Configuration du contrôleur et des adaptateurs](docs/controller-web.md) · [Commandes et contrôles du disque système](docs/system-disk.md)
+
 ## Essais validés
 
 - **Reconstruction GPT hors ligne.** Les tests Go, `go vet` et les compilations Windows/Linux ont réussi lors de l’implémentation dans le commit `6de2912`. Les agencements GPT originel et reconstruit étaient identiques. La VM isolée a démarré en UEFI avec le profil CPU `x86-64-v2-AES`, puis le fichier `migration-agent-lab.txt` a été relu sur le disque monté en lecture seule.
-- **Copie initiale à chaud.** Le cliché de préqualification de `C:` a été créé en 0,83 s avec `ClientAccessible` sans writers. La vue VSS s’arrêtait 4 Kio avant la fin GPT de la partition. Le script a complété cette plage par lecture du disque source et a vérifié le secteur NTFS de secours. Après reprise, 16,25 Gio ont été réutilisés et 63,75 Gio retransférés. La base assemblée de 80 Gio a passé le contrôle SHA-256 intégral et la vérification GPT.
+- **Copie initiale à chaud.** Le cliché de préqualification de `C:` a été créé en 0,83 s avec `ClientAccessible` sans writers. La mesure de cet essai indiquait une fin de vue VSS à 4 Kio de la fin GPT. Le contrôle ultérieur sur le cliché conservé a mesuré la taille GPT complète. Le script a complété cette plage par lecture du disque source et a vérifié le secteur NTFS de secours. Après reprise, 16,25 Gio ont été réutilisés et 63,75 Gio retransférés. La base assemblée de 80 Gio a passé le contrôle SHA-256 intégral et la vérification GPT.
 - **Démarrage de la base.** La réplique isolée a atteint le bureau Windows. La réplique avait 63 services automatiques démarrés sur 67. La source en avait 62 sur 68. Les quatre services automatiques arrêtés sur la réplique (`AppXSvc`, `edgeupdate`, `InventorySvc`, `RemoteRegistry`) étaient aussi arrêtés sur la source. Les écarts de configuration et les applications restent à contrôler.
 - **Delta à chaud sur clone RAW Btrfs.** Sur 80 902 blocs NTFS comparés, 32 595 différaient. Le transfert compressé a représenté 7,90 Go. L’empreinte SHA-256 de la plage VSS, la GPT et l’empreinte du fichier témoin ont été vérifiées, cette dernière sur le clone monté en lecture seule.
 - **Démarrage sur LVM-thin.** Le disque de référence hors ligne a été vérifié octet pour octet contre l’image RAW du delta. La comparaison s’est achevée côté cible malgré la coupure SSH. Un clone LVM-thin isolé a atteint l’écran de verrouillage Windows.
@@ -25,10 +45,56 @@ Le contrôle après ouverture de session a relevé 61 services automatiques dém
 Un test fio court sur des volumes LVM-thin temporaires a mesuré 196 Mio/s en écriture séquentielle et 184 Mio/s en écriture dispersée sur F-LOCAL, contre 318 et 310 Mio/s sur F-SSD02. Les écritures dispersées utilisaient des blocs de 1 Mio avec synchronisation tous les 16 blocs. Les volumes temporaires ont été supprimés. Ces mesures ciblent le stockage et la prochaine précopie devra mesurer la chaîne complète, y compris la réception et la vérification des lots.
 
 
-## À la reprise
+## Application directe en Go
 
-1. Identifier et tester une transaction métier représentative si une application cible est retenue.
-2. Mesurer les cycles de précopie et chronométrer une bascule de laboratoire de l’arrêt des écritures à la validation du service cible. Utiliser le SSD interne F-LOCAL pour le prochain essai de performance.
-3. Intégrer au produit le chemin d’écriture directe testé en laboratoire. Le transfert HTTPS d’artefacts et le script de laboratoire utilisent chacun leur propre chemin gzip.
+- `gpt-apply-direct` prend en charge LVM classique et LVM-thin. La VM cible doit être arrêtée. `-check` ouvre le volume en lecture seule et estime les octets à écrire. L’application regroupe les secteurs contigus modifiés, synchronise le volume et vérifie le SHA-256 NTFS en le relisant.
+- La version optimisée prépare les plages de secteurs dans un fichier temporaire privé pendant le contrôle. Elle valide la base et le delta avant la première écriture cible, puis applique les plages sans seconde lecture de la référence ni seconde décompression. Sous Linux, `TMPDIR` doit pouvoir contenir les octets à écrire et 16 octets par plage. Les tests Go, `go vet` et la compilation Linux passent.
+- Sur Proxmox, le même GPT synthétique de 64 Mio a validé les deux types de LVM avec la version optimisée. Application de 1 536 octets, reprise de 1 024 octets après simulation d’un arrêt, puis zéro octet à la relance. Le SHA-256 et la comparaison du disque entier concordent. Les deux volumes de test ont été retirés.
+- Référence du comparatif Windows sur F-LOCAL en LVM-thin. Sur une image de 64 Gio, la version précédente a écrit 67 109 376 octets à partir d’un delta MAWDLT01. Application en 33 min 49 s, dont 16 min 30 s de contrôle, 11 min 52 s de passe d’écriture et 5 min 27 s de vérification. Le SHA-256 et la GPT ont été validés. La VM 128 a atteint la configuration initiale de Windows en réseau isolé, puis a été supprimée avec ses deux disques à la demande de l’utilisateur.
+- Les VM 122 (référence) et 127 (candidat) restent en place. La VM 127 utilise le DHCP pour les essais uniquement. Le LVM classique disposait de 45,77 Gio libres, insuffisants pour le même essai Windows de 64 Gio.
+
+## Comparatif F-LOCAL terminé
+
+Sur `pve01`, la version optimisée a appliqué le même delta à la même image de 64 Gio sur F-LOCAL. L’application a pris **17 min 26 s**, soit **16 min 23 s de moins (48 %)**. La copie initiale, mesurée séparément, a pris 3 min 33 s.
+
+Le contrôle préalable a pris 717 951 ms, l’écriture 56 ms, la synchronisation 363 ms et la vérification finale 327 690 ms. Les deux versions ont écrit 67 109 376 octets. Le SHA-256 NTFS `ff66b53b4ac284f70a60b86f1362f8324d185b4a31880fd354944458199a4cb7` correspond. La GPT a passé `sgdisk -v`, qui a signalé un avertissement d’alignement de la fin de la partition 3. Le journal contient `VERIFIED`, l’unité est sortie avec le code 0 et le retrait de `pve/migration_mwryh1jb_windows` a été confirmé.
+
+```sh
+systemctl show migration-lvm-mwryh1jb -p ActiveState -p SubState -p ExecMainStatus
+journalctl -u migration-lvm-mwryh1jb --no-pager -n 20
+cat /root/migration-lvm-mwryh1jb/windows-apply.json
+```
+
+Les résultats du test synthétique sont conservés dans `/root/migration-lvm-mwryh1jb/synthetic.jsonl`.
+
+## Répétition de la transaction fichier
+
+Le 22 novembre 2026, une répétition locale a utilisé deux VHD GPT temporaires de 512 Mio, une partition NTFS de 520 028 160 octets et un récepteur HTTPS sur la boucle locale. La précopie a été envoyée avant le départ du chronomètre.
+
+| Phase | Durée |
+| --- | ---: |
+| Dernière écriture source, synchronisation et relecture | 0,016 s |
+| Capture VSS finale | 8,608 s |
+| Démontage de la source | 0,912 s |
+| Calcul du delta de 181 527 octets | 0,708 s |
+| Transfert HTTPS du delta sur la boucle locale | 0,054 s |
+| Application et comparaison SHA-256 | 9,368 s |
+| Écriture de la partition reconstruite dans le VHD cible | 8,697 s |
+| Montage de la cible | 1,662 s |
+| Relecture du témoin source, première écriture cible et relecture | 0,014 s |
+
+La transaction de test a écrit le témoin source avec vidage des écritures sur disque et l’a relu. Après reconstruction, elle a retrouvé ce témoin sur la cible, puis a créé, synchronisé et relu un nouveau fichier sur la cible. **Interruption mesurée pour cette transaction de laboratoire, 30,023 s. Durée totale du scénario, 30,039 s.** Les deux VHD ont été démontés et le récepteur de test a été arrêté.
+
+La mesure couvre le chemin fichier sur un même hôte. La répétition inter-VM reste à exécuter avec le même contrôle côté client, un démarrage Windows sur Proxmox et un transfert sur le réseau de laboratoire. Au moment de l’essai local, deux répliques Windows tournaient déjà et le swap de l’hôte était utilisé à 96 %.
+
+Après la répétition locale, les anciennes VM de test 108, 110 et 124 ont été supprimées à la demande de l’utilisateur. Proxmox a confirmé le retrait de leurs six volumes LVM. La VM 122 est conservée à l’arrêt comme référence et la VM 127 reste en marche comme candidat.
+
+Le partage SMB chiffré `MigrationCutoverLab` a été préparé sur la VM 127 depuis sa console administrateur. Une règle entrante dédiée autorise le port 445 depuis le poste source de laboratoire. Le compte standard `CutoverLab0939ec` a été créé avec l’accès SMB `Change` sur ce partage et un droit NTFS de modification sur son dossier. Le SID machine est identique sur la source et sur la VM 127. Le journal système de 127 contient des événements 6167 aux heures des essais SMB, y compris avec le compte de test. Windows Server 2025 bloque cette authentification entre les deux copies. Prévoir un client de mesure distinct des deux VM, ou une transaction qui ne dépend pas de NTLM entre elles, avant de chronométrer la bascule.
+
+## Qualification du raccordement Windows
+
+- Le cliché `ClientAccessible` conservé sur `C:` expose **84 729 135 104 octets**, exactement la taille de la partition GPT. Le dernier secteur du cliché est lisible et identique au secteur d’amorçage principal. Les **4 096 octets** d’écart concernent la taille du volume Windows. Ils ne sont pas absents de ce cliché. La commande `snapshot-info` donne la longueur du périphérique et contrôle la copie de secours. La reconstruction d’une fin de cliché effectivement tronquée est optionnelle et ne s’applique qu’à la géométrie NTFS vérifiée.
+- Sur un VHD GPT de **512 Mio**, deux précopies et un delta final ont été capturés par VSS, envoyés sur HTTPS en boucle locale, préparés par l’adaptateur de réception et reconstruits dans des images GPT. Chaque delta utilisait l’empreinte de la génération précédente. Les trois deltas ont transmis **175 916**, **175 341** et **173 198 octets**. Les relances ont transmis zéro octet. Le SHA-256 de la partition finale était `f1dbe16aa68f3b35923540f9eac0d329430afe22ba9a5bee18053916364ffdba`.
+- Le contrôleur a été interrompu pendant un transfert simulé avec PostgreSQL. Au redémarrage, le transfert a conservé son ID et est passé **À réconcilier**. La reprise explicite a terminé la précopie avec une seule capture et deux tentatives de transfert.
 
 [Architecture de migration](docs/architecture.md) · [Reconstruction du disque système](docs/system-disk.md) · [Feuille de route du pilote](docs/architecture.md#feuille-de-route-du-pilote)
