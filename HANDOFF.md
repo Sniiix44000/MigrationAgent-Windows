@@ -10,8 +10,32 @@
 - **Labo.** La VM 122 est la référence à l’arrêt. La VM 127 est le candidat actif sur `vmbr0` en DHCP, avec `sata0` sur `F-SSD02:vm-127-disk-0`. Prévoir une VM de répétition dédiée, son propre volume et un réseau isolé.
 - **Générations.** La référence tourne après chaque précopie vérifiée. La capture finale repart de la dernière génération validée. Après interruption d’une action externe, l’opérateur réconcilie le travail avec son identifiant d’origine.
 - **Proxmox.** L’adaptateur vérifie le volume attaché, l’arrêt de la VM, l’isolement réseau et l’empreinte attendue. Le démarrage cible en bascule exige aussi la mise à l’écart de la source. Le pilotage des VM a été testé avec des commandes simulées.
+- **Chantiers planifiés.** Ajouter au contrôleur la lecture des cibles par l’API Proxmox et les bascules par groupe à l’heure de Paris. Qualifier d’abord le parcours individuel sur site. [Feuille de route des bascules par groupe](docs/architecture.md#4-planifier-les-bascules-par-groupe)
 - **Répétition après reprise.** Déployer l’adaptateur Proxmox et l’agent Linux issus de la même version locale. La répétition vérifie maintenant l’empreinte de départ avant toute écriture et relève les octets qu’elle écrit. Les tests locaux simulent une reprise après une écriture partielle.
 - **Écart de 4 Kio.** Windows remonte 84 729 131 008 octets pour le volume NTFS. La partition GPT et le périphérique VSS conservé font tous deux 84 729 135 104 octets. La fin de la partition contient sept secteurs nuls et le secteur de secours NTFS. Ce dernier est lisible dans le cliché et correspond au secteur principal. La cause de l’ancienne mesure de troncature reste à établir. Sur chaque nouveau cliché à qualifier, relever la longueur du périphérique et `backupBootMatches` avec `snapshot-info`.
+
+### Chantier à reprendre · Installateurs et journalisation
+
+L’implémentation a été mise en pause à la demande de l’utilisateur. Le brouillon de code est conservé dans l’arbre de travail, avec les autres modifications locales. Reprendre ce chantier lorsque l’utilisateur demande de poursuivre le développement.
+
+**Décisions validées**
+
+- Livrer `MigrationAgent-Setup.exe` avec Inno Setup pour Windows Server x64. L’agent sert uniquement pendant l’intervention. L’EXE peut rester non signé chez un client si sa politique Windows l’autorise. En cas de refus de la politique, une variante Authenticode est possible.
+- Déployer depuis le Web via `ADMIN$` avec un lancement silencieux par un moyen déjà autorisé sur le site, sans WinRM. Vérifier l’empreinte SHA-256 du paquet approuvé. Si le lancement distant est indisponible, utiliser le même EXE sur la VM et l’enrôler auprès du contrôleur. L’installation et le retrait concernent uniquement les ressources de l’agent. Lors du retrait, révoquer son accès, arrêter son service et libérer ses clichés VSS. Conserver les journaux système et d’audit Windows.
+- Installer le contrôleur Linux livré avec son binaire via `sudo bash install-controller.sh`. Utiliser une base PostgreSQL dédiée, un certificat HTTPS du site et systemd. Une relance doit préserver les jobs et la configuration.
+- Couvrir tout le projet avec un journal opérateur lisible et un journal technique structuré, côté contrôleur et côté agent. Couvrir le déploiement, l’inventaire, la capture, le transfert, l’application, la vérification, la bascule, la reprise et le retrait. À chaque échec, fournir un code stable et explicite, un message en français et une action corrective quand elle est connue. Exclure les identifiants, mots de passe et jetons des deux journaux.
+
+**Où reprendre**
+
+1. **Construire l’EXE.** Reprendre `scripts/build-windows-installer.ps1` et `scripts/migration-agent.iss`. La dernière tentative s’est arrêtée sur une erreur de syntaxe PowerShell dans le script de build. Corriger les apostrophes typographiques utilisées dans des chaînes entre guillemets simples, puis relancer la compilation. Le compilateur portable Inno Setup 7.1.1 est disponible dans `../../work/inno-setup-7.1.1-portable/ISCC.exe` depuis le dépôt.
+2. **Qualifier le cycle Windows.** Le brouillon comporte déjà le service, l’enrôlement HTTPS et le suivi des clichés VSS propres à l’agent. Le hook de déploiement SMB est dans `scripts/windows-deployment-hook.py` et le lancement sur la VM dans `scripts/run-windows-installer.ps1`. Configurer et tester le lanceur autorisé du site dans le labo. Tester l’installation manuelle et silencieuse, le refus de l’EXE, l’interruption pendant l’installation, l’enrôlement, la révocation et le nettoyage après désinstallation. Vérifier qu’un échec partiel n’empêche pas une relance.
+3. **Construire et qualifier la distribution Linux.** La syntaxe Bash et l’aide de [l’installateur](scripts/install-controller.sh) ont été vérifiées. L’installation complète reste à qualifier.
+   - Compiler le contrôleur pour Linux. Si la lecture des métadonnées Git bloque la compilation dans le workspace, utiliser `-buildvcs=false` ou une configuration Git autorisée. Placer le binaire et `install-controller.sh` dans le même paquet.
+   - Sur une VM Linux vierge avec systemd, lancer `sudo bash install-controller.sh` avec une base PostgreSQL dédiée et un certificat HTTPS valide. Vérifier que le service démarre et que le tableau de bord répond en HTTPS.
+   - Créer un job depuis le tableau de bord, relancer le même installateur, puis vérifier que le service répond de nouveau, que le job et son historique restent consultables et que la configuration est conservée.
+4. **Terminer la journalisation et la documentation.** Le contrôleur a un début de journal structuré par phase et un export texte par job. L’agent a un début de journaux `debug.jsonl` et `operations.log`. Compléter la couverture des étapes et vérifier que les traces ne contiennent aucun secret. Documenter les commandes d’installation et de retrait après qualification des paquets EXE et Bash.
+
+Les tests Go et `go vet` ont réussi sur un état intermédiaire comprenant les routes d’enrôlement. Relancer la suite sur l’état local actuel. L’EXE final, l’installation sur une VM Windows et l’installation Linux sous systemd restent à valider.
 
 ### Première qualification sur site
 
