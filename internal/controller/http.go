@@ -7,6 +7,7 @@ import (
 	"embed"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"mime"
@@ -14,6 +15,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"migrationagent-windows/internal/enrollment"
 )
 
 //go:embed web/*
@@ -29,12 +32,14 @@ type actor struct{ name, role string }
 func (a actor) can(role string) bool { return a.role == role || a.role == "admin" }
 
 type Dashboard struct {
-	Simulation bool               `json:"simulation"`
-	Role       string             `json:"role"`
-	Migrations []*Migration       `json:"migrations"`
-	Jobs       []*Job             `json:"jobs"`
-	Audit      []Event            `json:"audit"`
-	Workflows  map[string][]Phase `json:"workflows"`
+	WindowsProfiles bool               `json:"windowsProfiles,omitempty"`
+	Simulation      bool               `json:"simulation"`
+	Enrollment      bool               `json:"enrollment"`
+	Role            string             `json:"role"`
+	Migrations      []*Migration       `json:"migrations"`
+	Jobs            []*Job             `json:"jobs"`
+	Audit           []Event            `json:"audit"`
+	Workflows       map[string][]Phase `json:"workflows"`
 }
 
 type migrationInput struct {
@@ -48,14 +53,20 @@ type migrationInput struct {
 }
 
 type requestJob struct {
-	Kind        string       `json:"kind"`
-	Credentials *Credentials `json:"credentials,omitempty"`
+	Kind             string       `json:"kind"`
+	Credentials      *Credentials `json:"credentials,omitempty"`
+	WindowsProfileID string       `json:"windowsProfileId,omitempty"`
 }
 
 var jobRoles = map[string]string{"inventory": "replicate", "deploy": "deploy", "precopy": "replicate", "rehearsal": "replicate", "cutover": "cutover", "rollback": "cutover"}
 
 func NewHandler(e *Engine, accounts map[string]Account, anonymousDemo bool) http.Handler {
 	mux := http.NewServeMux()
+	e.registerWindowsProfiles(mux, accounts, anonymousDemo)
+	e.registerConnections(mux, accounts, anonymousDemo)
+	if e.agentOrigin != "" {
+		mux.HandleFunc("POST "+enrollment.ReportPath, e.receiveAgentReport)
+	}
 	content, _ := fs.Sub(assets, "web")
 	mux.Handle("GET /", http.FileServerFS(content))
 	mux.HandleFunc("GET /v1/health", func(w http.ResponseWriter, r *http.Request) {
@@ -67,7 +78,7 @@ func NewHandler(e *Engine, accounts map[string]Account, anonymousDemo bool) http
 	})
 	mux.HandleFunc("GET /v1/dashboard", func(w http.ResponseWriter, r *http.Request) {
 		a, _ := authenticate(r, accounts, anonymousDemo)
-		out := Dashboard{Simulation: e.simulation, Role: a.role, Workflows: workflows, Migrations: []*Migration{}, Jobs: []*Job{}, Audit: []Event{}}
+		out := Dashboard{Simulation: e.simulation, Enrollment: e.agentOrigin != "", WindowsProfiles: e.profileCipher != nil, Role: a.role, Workflows: workflows, Migrations: []*Migration{}, Jobs: []*Job{}, Audit: []Event{}}
 		err := e.store.View(r.Context(), func(s *state) error {
 			for _, m := range s.Migrations {
 				out.Migrations = append(out.Migrations, m)
@@ -192,6 +203,10 @@ func NewHandler(e *Engine, accounts map[string]Account, anonymousDemo bool) http
 			sendError(w, problem{"identifiants invalides"})
 			return
 		}
+		if input.WindowsProfileID != "" && (input.Kind != "deploy" || input.Credentials != nil || e.profileCipher == nil) {
+			sendError(w, problem{"profil Windows invalide pour cette opération"})
+			return
+		}
 		var job *Job
 		var retained bool
 		err := e.store.Update(r.Context(), func(s *state) error {
@@ -206,16 +221,31 @@ func NewHandler(e *Engine, accounts map[string]Account, anonymousDemo bool) http
 			if err := permitted(m, input.Kind); err != nil {
 				return err
 			}
+			if input.Kind == "deploy" && e.agentOrigin != "" && m.AgentReady {
+				return problem{"l’agent est déjà enrôlé pour cette source"}
+			}
 			if input.Kind == "cutover" && !e.simulation && (strings.TrimSpace(m.Procedures.Fence) == "" || strings.TrimSpace(m.Procedures.Validate) == "" || strings.TrimSpace(m.Procedures.Traffic) == "") {
 				return problem{"renseigner les procédures de bascule avant de démarrer"}
 			}
 			if err := e.ready(input.Kind); err != nil {
 				return err
 			}
-			if input.Kind == "deploy" && !e.simulation && (input.Credentials == nil || input.Credentials.Username == "" || input.Credentials.Password == "") {
+			profileID := input.WindowsProfileID
+			if profileID == "default" {
+				profileID = s.DefaultWindowsProfile
+				if profileID == "" {
+					return problem{"aucun profil Windows par défaut"}
+				}
+			}
+			if profileID != "" {
+				if _, err := e.profileCredentials(s, profileID); err != nil {
+					return err
+				}
+			} else if input.Kind == "deploy" && !e.simulation && (input.Credentials == nil || input.Credentials.Username == "" || input.Credentials.Password == "") {
 				return problem{"identifiants Windows requis"}
 			}
 			job = e.start(s, m, input.Kind, key, a.name, time.Now().UTC())
+			job.WindowsProfileID = profileID
 			if input.Credentials != nil {
 				e.secrets.Store(job.ID, input.Credentials)
 				retained = true
@@ -235,14 +265,17 @@ func NewHandler(e *Engine, accounts map[string]Account, anonymousDemo bool) http
 	mux.HandleFunc("POST /v1/jobs/{id}/decision", func(w http.ResponseWriter, r *http.Request) {
 		a, _ := authenticate(r, accounts, anonymousDemo)
 		var input struct {
-			Step          string     `json:"step"`
-			Action        string     `json:"action"`
-			TransactionAt *time.Time `json:"transactionAt,omitempty"`
+			Step          string       `json:"step"`
+			Action        string       `json:"action"`
+			TransactionAt *time.Time   `json:"transactionAt,omitempty"`
+			Credentials   *Credentials `json:"credentials,omitempty"`
 		}
 		if !decode(w, r, &input) {
 			return
 		}
 		var job *Job
+		var previousCredentials any
+		var replacedCredentials bool
 		err := e.store.Update(r.Context(), func(s *state) error {
 			job = s.Jobs[r.PathValue("id")]
 			if job == nil {
@@ -250,6 +283,10 @@ func NewHandler(e *Engine, accounts map[string]Account, anonymousDemo bool) http
 			}
 			if !a.can(jobRoles[job.Kind]) {
 				return errForbidden
+			}
+			deploymentRetry := input.Action == "retry" && job.Kind == "deploy" && !e.simulation
+			if input.Credentials != nil && !deploymentRetry {
+				return problem{"identifiants inattendus pour cette décision"}
 			}
 			steps := workflows[job.Kind]
 			if job.Step >= len(steps) || steps[job.Step].Key != input.Step {
@@ -267,8 +304,23 @@ func NewHandler(e *Engine, accounts map[string]Account, anonymousDemo bool) http
 				if job.State != "reconcile" || input.TransactionAt != nil {
 					return problem{"aucune étape interrompue à réconcilier"}
 				}
+				if deploymentRetry && job.WindowsProfileID != "" {
+					if input.Credentials != nil {
+						return problem{"cette tâche utilise un profil Windows enregistré"}
+					}
+					if _, err := e.profileCredentials(s, job.WindowsProfileID); err != nil {
+						return err
+					}
+				} else if deploymentRetry {
+					c := input.Credentials
+					if c == nil || strings.TrimSpace(c.Username) == "" || c.Password == "" || len(c.Username) > 160 || len(c.Password) > 1024 {
+						return problem{"identifiants Windows valides requis pour reprendre le déploiement"}
+					}
+					previousCredentials, _ = e.secrets.Swap(job.ID, c)
+					replacedCredentials = true
+				}
 				// The operator verifies the external state before explicitly rerunning.
-				job.State, job.Failure = "queued", ""
+				job.State, job.Failure, job.FailureCode = "queued", "", ""
 				job.record(now, a.name, input.Step, "safe_retry_confirmed")
 			case "abort":
 				if job.State != "waiting" && job.State != "queued" && job.State != "reconcile" || input.TransactionAt != nil {
@@ -297,6 +349,13 @@ func NewHandler(e *Engine, accounts map[string]Account, anonymousDemo bool) http
 			return nil
 		})
 		if err != nil {
+			if replacedCredentials {
+				if previousCredentials == nil {
+					e.secrets.CompareAndDelete(job.ID, input.Credentials)
+				} else {
+					e.secrets.CompareAndSwap(job.ID, input.Credentials, previousCredentials)
+				}
+			}
 			sendError(w, err)
 			return
 		}
@@ -306,23 +365,115 @@ func NewHandler(e *Engine, accounts map[string]Account, anonymousDemo bool) http
 		e.signal()
 		respond(w, http.StatusOK, job)
 	})
+	mux.HandleFunc("GET /v1/jobs/{id}/log", func(w http.ResponseWriter, r *http.Request) {
+		var report strings.Builder
+		err := e.store.View(r.Context(), func(s *state) error {
+			job := s.Jobs[r.PathValue("id")]
+			if job == nil {
+				return errMissing
+			}
+			fmt.Fprintf(&report, "Tâche %s | %s\n", job.ID, job.Kind)
+			for _, event := range job.Events {
+				label := event.Step
+				for _, phase := range workflows[job.Kind] {
+					if phase.Key == event.Step {
+						label = phase.Label
+						break
+					}
+				}
+				fmt.Fprintf(&report, "%s | %s | %s\n", event.At.Format(time.RFC3339), label, eventLabel(event.Action))
+			}
+			if job.Failure != "" {
+				fmt.Fprintf(&report, "Échec [%s] %s\n", job.FailureCode, job.Failure)
+			}
+			return nil
+		})
+		if err != nil {
+			sendError(w, err)
+			return
+		}
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.Header().Set("Content-Disposition", "attachment; filename=\"journal-migration.txt\"")
+		_, _ = io.WriteString(w, report.String())
+	})
+	agentEnrollment := func(w http.ResponseWriter, r *http.Request) {
+		if e.agentOrigin == "" {
+			sendError(w, errMissing)
+			return
+		}
+		a, _ := authenticate(r, accounts, anonymousDemo)
+		if !a.can("deploy") {
+			sendError(w, errForbidden)
+			return
+		}
+		var config *enrollment.Configuration
+		err := e.store.Update(r.Context(), func(s *state) error {
+			m := s.Migrations[r.PathValue("id")]
+			if m == nil {
+				return errMissing
+			}
+			if m.ActiveJob != "" {
+				return problem{"terminer les tâches actives avant de modifier l’enrôlement"}
+			}
+			now := time.Now().UTC()
+			if r.Method == http.MethodDelete {
+				delete(s.Enrollments, m.ID)
+				m.AgentReady = false
+				s.Audit = append(s.Audit, Event{At: now, Actor: a.name, Step: m.ID, Action: "agent_revoked"})
+				return nil
+			}
+			var err error
+			config, err = issueEnrollment(s, m, e.agentOrigin, now)
+			return err
+		})
+		if err != nil {
+			sendError(w, err)
+			return
+		}
+		if config == nil {
+			respond(w, http.StatusOK, map[string]string{"status": "revoked"})
+			return
+		}
+		respond(w, http.StatusCreated, config)
+	}
+	mux.HandleFunc("POST /v1/migrations/{id}/agent-enrollment", agentEnrollment)
+	mux.HandleFunc("DELETE /v1/migrations/{id}/agent-enrollment", agentEnrollment)
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
 		w.Header().Set("Referrer-Policy", "no-referrer")
+		if r.Method == http.MethodPost && r.URL.Path == enrollment.ReportPath && e.agentOrigin != "" {
+			mux.ServeHTTP(w, r)
+			return
+		}
 		if _, ok := authenticate(r, accounts, anonymousDemo); !ok {
 			w.Header().Set("WWW-Authenticate", `Basic realm="Migration Controller", charset="UTF-8"`)
 			respond(w, http.StatusUnauthorized, map[string]string{"error": "authentification requise"})
 			return
 		}
-		if (r.Method == "POST" || r.Method == "PUT") && r.Header.Get("Sec-Fetch-Site") == "cross-site" {
+		if (r.Method == "POST" || r.Method == "PUT" || r.Method == "DELETE") && r.Header.Get("Sec-Fetch-Site") == "cross-site" {
 			sendError(w, errForbidden)
 			return
 		}
 		mux.ServeHTTP(w, r)
 	})
+}
+
+func eventLabel(action string) string {
+	if label := operatorEvents[action]; label != "" {
+		return label
+	}
+	return action
+}
+
+var operatorEvents = map[string]string{
+	"requested": "Demandée", "entered": "Étape ouverte", "started": "Démarrée",
+	"verified": "Validée", "completed": "Terminée", "failed": "Échec",
+	"interrupted": "Interrompue", "safe_retry_confirmed": "Reprise autorisée",
+	"abort_requested": "Arrêt demandé", "cancelled_after_cleanup": "Annulée après nettoyage",
+	"target_writes_never_opened": "Écritures cible restées fermées",
 }
 
 func authenticate(r *http.Request, accounts map[string]Account, demo bool) (actor, bool) {

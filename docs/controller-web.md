@@ -2,6 +2,8 @@
 
 Le contrôleur sert une interface en français et une API JSON sous `/v1`. Il suit les migrations Windows vers Proxmox, les générations vérifiées, les opérations et les décisions des opérateurs.
 
+La sélection des cibles par l’API Proxmox et les bascules de groupe à l’heure de Paris sont prévues dans la [feuille de route du pilote](architecture.md#feuille-de-route-du-pilote). Les étapes ci-dessous décrivent le parcours de bascule individuelle.
+
 ## Essayer le parcours sur le poste de développement
 
 ```powershell
@@ -12,7 +14,11 @@ Ouvrir [le contrôleur local](http://127.0.0.1:8080). Créer un exemple, puis la
 
 Sans PostgreSQL, la démonstration garde les données en mémoire. Pour tester un redémarrage, fournir `MIGRATION_CONTROLLER_DATABASE_URL` avec une base dédiée à la simulation. Le contrôleur réserve chaque base au premier mode utilisé.
 
-## Lancer le service
+## Installation du contrôleur Linux prévue pour le pilote
+
+Le paquet du contrôleur inclura le binaire Linux et le script `install-controller.sh`. L’installation se lancera avec `sudo bash install-controller.sh` sur une distribution prise en charge. Le script créera un compte de service dédié, installera le binaire, configurera PostgreSQL et HTTPS à partir du certificat du site, puis démarrera le service systemd et vérifiera son état. Il pourra préparer une base locale dédiée ou utiliser une base dédiée fournie. Une nouvelle exécution utilisera la configuration et la base existantes.
+
+## Lancer le service manuellement
 
 Compiler pour Linux avec `go build -o migrationcontroller ./cmd/migrationcontroller`. Créer une base PostgreSQL dédiée et donner au compte de service le droit de créer ses tables. Renseigner `MIGRATION_CONTROLLER_DATABASE_URL`, un certificat TLS et sa clé privée.
 
@@ -147,9 +153,17 @@ Pour un périphérique VSS qui expose réellement un cluster de moins que la par
 
 ## Parcours prévu pour ajouter une source Windows
 
+La vue **Déploiements** permet de préparer un lot à partir des sources déjà configurées. Chaque source garde sa propre tâche et son journal. Le compte du lot peut être remplacé pour une VM. Une machine déjà enrôlée reste visible dans le suivi.
+
+La commande d’installation Linux crée la clé des profils dans `/etc/migrationcontroller/windows-profiles.key` et la conserve aux mises à niveau. Pour un lancement manuel, utiliser `-windows-profile-key` avec un fichier contenant une clé de 32 octets encodée en base64. Conserver ce fichier séparément de la sauvegarde PostgreSQL et le restaurer avec la base correspondante. Dans **Déploiements → Profils Windows**, le compte administrateur du contrôleur crée les profils et désigne celui utilisé par défaut.
+
 1. Dans la configuration du job, choisir **Ajouter une machine** et saisir le nom DNS ou l’adresse IP de la VM source. Ajouter les autres machines du lot de la même façon. Une machine déjà enrôlée peut être sélectionnée dans la liste des sources.
 2. Dans **Compte administrateur local Windows**, garder **Hériter du profil par défaut**, sélectionner un profil enregistré ou renseigner un nom d’utilisateur et un mot de passe pour le job. Toutes les VM du lot héritent de ce choix. Pour un compte différent sur une VM, choisir **Utiliser un compte spécifique** sur sa ligne. Le récapitulatif indique le compte effectif par VM et masque le mot de passe.
-3. Lancer **Déployer l’agent**. Le contrôleur vérifie l’accès SMB à `ADMIN$` et copie l’installateur signé. La phase `install_agent` déclenche l’installation silencieuse par un mécanisme sans WinRM, à qualifier sur les accès déjà autorisés. Le déploiement conserve les paramètres du pare-feu, de l’UAC, des stratégies et des partages Windows. Seuls le service, les fichiers et la configuration de l’agent sont ajoutés durablement. Le paquet temporaire est supprimé à la fin de l’opération.
-4. Suivre le résultat par VM. Si les accès existants empêchent la copie ou le lancement, l’interface indique l’étape bloquée. L’opérateur peut corriger le compte et relancer la VM concernée, ou installer localement le même paquet signé. La machine devient disponible comme source après l’enrôlement de l’agent et la remontée de son inventaire.
+3. Lancer **Déployer l’agent**. Le contrôleur vérifie l’accès SMB à `ADMIN$`, contrôle le SHA-256 du paquet approuvé et copie `MigrationAgent-Setup.exe`. La phase `install_agent` déclenche l’installation silencieuse par un mécanisme sans WinRM, à qualifier sur les accès déjà autorisés. Le déploiement conserve les paramètres du pare-feu, de l’UAC, des stratégies et des partages Windows. Seuls le service, les fichiers et la configuration de l’agent sont ajoutés durablement. Le paquet temporaire est supprimé à la fin de l’opération.
+4. Suivre le résultat par VM. Si les accès existants empêchent la copie ou le lancement, l’interface indique l’étape bloquée. L’opérateur peut corriger le compte et relancer la VM concernée, ou installer localement le même EXE. La machine devient disponible comme source après l’enrôlement de l’agent et la remontée de son inventaire.
 
 Un administrateur configure les profils réutilisables et désigne le profil par défaut. Le mot de passe du profil est chiffré côté serveur et sa clé est conservée hors de la base. Les tâches référencent le profil, les saisies ponctuelles sont temporaires et les mots de passe sont exclus des réponses de l’API, de l’audit et des journaux.
+
+### Retirer l’agent d’une VM
+
+Après la fin des opérations qui utilisent l’agent, retirer l’enrôlement dans le contrôleur et révoquer l’identité de l’agent. Le désinstallateur Inno Setup, disponible aussi en mode silencieux, arrête et supprime le service, libère les clichés VSS créés par l’agent et retire ses fichiers, sa configuration, ses journaux applicatifs et ses secrets locaux. Les journaux système et d’audit gérés par Windows sont conservés.

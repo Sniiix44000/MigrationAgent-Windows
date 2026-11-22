@@ -11,28 +11,47 @@
   <aside class="rail">
     <div class="brand"><span aria-hidden="true">⇄</span> MigrationAgent</div>
     <nav aria-label="Navigation">
-      <a href="#migrations" class="active"><span aria-hidden="true">▦</span> Migrations</a>
-      <a href="#journal"><span aria-hidden="true">≡</span> Journal</a>
+      <a id="nav-migrations" href="#migrations" aria-current="page">Migrations</a>
+      <a id="nav-journal" href="#journal">Journal</a>
+      <a id="nav-deployments" href="#deployments" hidden>Déploiements</a>
+      <a id="nav-connections" href="#connections" hidden>Connexions</a>
     </nav>
     <div class="rail-footer"><span class="lamp"></span><span id="connection">Connexion au contrôleur</span></div>
   </aside>
   <main>
     <header class="masthead">
-      <div><p class="eyebrow">Contrôleur</p><h1 id="migrations">Migrations</h1></div>
+      <h1 id="page-title">Migrations</h1>
       <button id="create" class="primary" type="button" hidden>+ Nouvelle migration</button>
     </header>
     <div id="mode" class="notice" hidden><strong>Mode simulation</strong><span>Aucune machine n’est contactée.</span><button id="example" type="button">Créer un exemple</button></div>
     <p id="error" class="error" role="alert" hidden></p>
+    <p id="operation-status" class="sr-only" role="status"></p>
     <div id="workspace" class="workspace">
-      <section class="inventory" aria-labelledby="list-title">
-        <div class="section-head"><h2 id="list-title">Migrations</h2><span id="count" class="count">0</span></div>
+      <section class="inventory" aria-label="Liste des migrations">
+        <div id="migration-search" class="migration-search" hidden>
+          <label for="migration-filter">Rechercher une migration</label>
+          <input id="migration-filter" type="search" placeholder="Nom, source ou cible" autocomplete="off">
+        </div>
         <div id="list"></div>
       </section>
       <section id="detail" aria-label="Détail de la migration" class="detail"></section>
     </div>
-    <section id="journal" class="journal" aria-labelledby="journal-title">
-      <div class="section-head"><h2 id="journal-title">Journal des opérations</h2></div>
+    <section id="operation-journal" class="journal" aria-labelledby="page-title" hidden>
       <div id="history"></div>
+    </section>
+    <section id="deployments-view" class="journal" aria-labelledby="page-title" hidden>
+      <div class="section-head batch-header">
+        <h2>Sources Windows</h2>
+        <div class="actions"><button id="manage-windows-profiles" type="button" hidden>Profils Windows</button><button id="create-batch" class="primary" type="button">Préparer un lot</button></div>
+      </div>
+      <div id="deployment-results"></div>
+    </section>
+    <section id="connections-view" class="journal" aria-labelledby="page-title" hidden>
+      <div class="section-head batch-header">
+        <h2>Hyperviseurs</h2>
+        <button id="create-connection" class="primary" type="button">Ajouter une connexion</button>
+      </div>
+      <div id="connections-list"></div>
     </section>
   </main>
   <dialog id="migration-dialog">
@@ -57,10 +76,64 @@
   </dialog>
   <dialog id="deploy-dialog">
     <form id="deploy-form">
-      <div class="section-head"><h2>Déployer l’agent</h2><button type="button" class="close" data-close="deploy-dialog" aria-label="Fermer">×</button></div>
-      <label>Compte Windows<input name="username" required autocomplete="username" maxlength="160"></label>
-      <label>Mot de passe<input name="password" type="password" required autocomplete="current-password" maxlength="1024"></label>
-      <button class="primary" type="submit">Démarrer le déploiement</button>
+      <div class="section-head"><h2 id="deploy-dialog-title">Déployer l’agent</h2><button type="button" class="close" data-close="deploy-dialog" aria-label="Fermer">×</button></div>
+      <label id="deploy-profile-choice" hidden>Compte Windows<select id="deploy-profile"></select></label>
+      <div id="deploy-manual">
+        <label>Nom d’utilisateur Windows<input name="username" autocomplete="username" maxlength="160"></label>
+        <label>Mot de passe<input name="password" type="password" autocomplete="current-password" maxlength="1024"></label>
+      </div>
+      <p id="deploy-error" class="error" role="alert" hidden></p>
+      <button class="primary" id="deploy-submit" type="submit">Démarrer le déploiement</button>
+    </form>
+  </dialog>
+  <dialog id="batch-dialog" aria-labelledby="batch-title">
+    <form id="batch-form">
+      <div class="section-head"><h2 id="batch-title">Déployer les agents Windows</h2><button type="button" class="close" data-close="batch-dialog" aria-label="Fermer">×</button></div>
+      <fieldset id="batch-common">
+        <legend>Compte administrateur local Windows du lot</legend>
+        <label id="batch-profile-choice" hidden>Mode de connexion<select id="batch-profile"></select></label>
+        <div id="batch-manual">
+        <label>Nom d’utilisateur<input name="username" autocomplete="username" maxlength="160"></label>
+        <label>Mot de passe<input name="password" type="password" autocomplete="current-password" maxlength="1024"></label>
+        </div>
+      </fieldset>
+      <fieldset>
+        <legend>Machines à déployer</legend>
+        <div id="batch-machines"></div>
+      </fieldset>
+      <p id="batch-error" class="error" role="alert" hidden></p>
+      <button class="primary" id="batch-submit" type="submit">Lancer les déploiements</button>
+    </form>
+  </dialog>
+  <dialog id="windows-profiles-dialog" aria-labelledby="windows-profiles-title">
+    <div class="section-head"><h2 id="windows-profiles-title">Profils Windows</h2><button id="close-windows-profiles" type="button" class="close" aria-label="Fermer">×</button></div>
+    <form id="profile-default-form">
+      <label>Profil par défaut<select id="profile-default"></select></label>
+      <button type="submit">Appliquer le profil par défaut</button>
+    </form>
+    <form id="profile-create-form">
+      <h3>Ajouter un profil</h3>
+      <label>Nom du profil<input name="name" required maxlength="160"></label>
+      <label>Nom d’utilisateur Windows<input name="username" required autocomplete="username" maxlength="160"></label>
+      <label>Mot de passe<input name="password" type="password" required autocomplete="new-password" maxlength="1024"></label>
+      <button class="primary" type="submit">Enregistrer le profil</button>
+    </form>
+    <p id="profile-error" class="error" role="alert" hidden></p>
+  </dialog>
+  <dialog id="connection-dialog" aria-labelledby="connection-title">
+    <form id="connection-form">
+      <div class="section-head"><h2 id="connection-title">Ajouter une connexion</h2><button type="button" class="close" data-close="connection-dialog" aria-label="Fermer">×</button></div>
+      <label>Nom<input name="name" required maxlength="160"></label>
+      <label>Hyperviseur<select name="platform"><option value="proxmox">Proxmox VE</option><option value="vmware">VMware</option><option value="hyperv">Hyper‑V</option></select></label>
+      <label id="connection-address-label">Adresse HTTPS<input name="endpoint" type="url" required maxlength="264" aria-describedby="connection-example"><small id="connection-example"></small></label>
+      <fieldset id="connection-credentials" class="connection-credentials">
+        <legend>Compte facultatif</legend>
+        <label>Login<input name="username" autocomplete="username" maxlength="160"></label>
+        <label>Mot de passe<input name="password" type="password" autocomplete="new-password" maxlength="1024"></label>
+      </fieldset>
+      <p id="connection-key-notice" class="info-note" hidden>Configurez la clé de chiffrement du contrôleur pour enregistrer un compte.</p>
+      <p id="connection-error" class="error" role="alert" hidden></p>
+      <button class="primary" type="submit">Enregistrer la connexion</button>
     </form>
   </dialog>
 </body>

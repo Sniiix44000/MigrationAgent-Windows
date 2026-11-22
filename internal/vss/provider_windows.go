@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -97,6 +98,15 @@ func (p localProvider) CreateSet(ctx context.Context, volumes []string) (Snapsho
 	}
 
 	set := &localSnapshot{id: id, snapshot: Snapshot{VolumePath: volumes[0]}}
+	if directory, err := ownedSnapshotDirectory(); err == nil {
+		set.record = filepath.Join(directory, id)
+		if err = os.WriteFile(set.record, nil, 0600); err != nil {
+			set.record = ""
+			return nil, errors.Join(fmt.Errorf("record VSS snapshot: %w", err), set.Close())
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, errors.Join(err, set.Close())
+	}
 	device, err := runShadow(ctx, "Get-MigrationShadowDevice", id)
 	if err != nil || device == "" {
 		if err == nil {
@@ -112,6 +122,7 @@ type localSnapshot struct {
 	mu       sync.Mutex
 	id       string
 	snapshot Snapshot
+	record   string
 	closed   bool
 }
 
@@ -128,7 +139,53 @@ func (s *localSnapshot) Close() error {
 	if _, err := runShadow(ctx, "Remove-MigrationShadow", s.id); err != nil {
 		return fmt.Errorf("delete owned VSS snapshot %s: %w", s.id, err)
 	}
+	if s.record != "" {
+		if err := os.Remove(s.record); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
 	s.closed = true
+	return nil
+}
+
+func ownedSnapshotDirectory() (string, error) {
+	binary, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+	state := filepath.Join(filepath.Dir(binary), "State")
+	if _, err = os.Stat(state); err != nil {
+		return "", err
+	}
+	directory := filepath.Join(state, "Snapshots")
+	return directory, os.MkdirAll(directory, 0700)
+}
+
+// RemoveOwnedSnapshots removes only the IDs recorded by this installation.
+func RemoveOwnedSnapshots(ctx context.Context) error {
+	directory, err := ownedSnapshotDirectory()
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	files, err := os.ReadDir(directory)
+	if err != nil {
+		return err
+	}
+	for _, file := range files {
+		id := file.Name()
+		if !file.Type().IsRegular() || !shadowIDPattern.MatchString(id) {
+			continue
+		}
+		if _, err = runShadow(ctx, "Remove-MigrationShadow", id); err != nil {
+			return err
+		}
+		if err = os.Remove(filepath.Join(directory, id)); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 

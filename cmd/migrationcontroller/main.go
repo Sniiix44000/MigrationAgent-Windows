@@ -21,6 +21,7 @@ import (
 )
 
 func main() {
+	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stderr, nil)))
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	if err := run(ctx); err != nil {
@@ -34,6 +35,8 @@ func run(ctx context.Context) error {
 	listen := flag.String("listen", "127.0.0.1:8080", "HTTP(S) listen address")
 	hookFile := flag.String("hooks", "", "path to JSON phase-to-executable configuration")
 	agentFile := flag.String("agents", "", "path to approved source inventory endpoints")
+	agentOrigin := flag.String("agent-origin", "", "public HTTPS origin for enrolled Windows agents")
+	profileKey := flag.String("windows-profile-key", os.Getenv("MIGRATION_CONTROLLER_WINDOWS_PROFILE_KEY_FILE"), "file containing the base64-encoded Windows profile encryption key")
 	cert := flag.String("tls-cert", "", "TLS certificate chain")
 	key := flag.String("tls-key", "", "TLS private key")
 	flag.Parse()
@@ -43,7 +46,7 @@ func run(ctx context.Context) error {
 	if (*cert == "") != (*key == "") {
 		return errors.New("provide both TLS certificate and key")
 	}
-	if *demo && (*hookFile != "" || *agentFile != "") {
+	if *demo && (*hookFile != "" || *agentFile != "" || *agentOrigin != "") {
 		return errors.New("demo does not use live adapters")
 	}
 	if *demo {
@@ -114,6 +117,22 @@ func run(ctx context.Context) error {
 		store = db
 	}
 	engine := controller.NewEngine(store, runner, *demo)
+	if *profileKey != "" {
+		key, err := os.ReadFile(*profileKey)
+		if err != nil {
+			return errors.New("cannot read the Windows profile key file")
+		}
+		err = engine.SetWindowsProfileKey(key)
+		clear(key)
+		if err != nil {
+			return err
+		}
+	}
+	if *agentOrigin != "" {
+		if err := engine.SetAgentOrigin(*agentOrigin); err != nil {
+			return err
+		}
+	}
 	if err := engine.Recover(ctx); err != nil {
 		return errors.New("cannot recover persisted jobs")
 	}
