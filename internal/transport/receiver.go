@@ -1,6 +1,9 @@
 package transport
 
 import (
+	"bufio"
+	"bytes"
+	"compress/gzip"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
@@ -67,6 +70,9 @@ func (s *receiver) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	defer s.mu.Unlock()
 
+	if r.Method == http.MethodHead {
+		w.Header().Set("Accept-Encoding", "gzip")
+	}
 	final, part := id+".blob", "."+id+".part"
 	if info, err := s.root.Lstat(final); err == nil {
 		if !info.Mode().IsRegular() || info.Size() != length || r.Method == http.MethodPatch {
@@ -99,11 +105,35 @@ func (s *receiver) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		if requested != offset || r.ContentLength > length-offset {
+		var body io.Reader = r.Body
+		decodedLength := r.ContentLength
+		encoding := r.Header.Get("Content-Encoding")
+		switch encoding {
+		case "", "identity":
+		case "gzip":
+			decodedLength, err = parseNumber(r.Header.Get(chunkLengthHeader))
+			if err != nil || decodedLength == 0 || decodedLength > chunkSize {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+		default:
+			w.Header().Set("Accept-Encoding", "gzip")
+			w.WriteHeader(http.StatusUnsupportedMediaType)
+			return
+		}
+		if requested != offset || decodedLength > length-offset {
 			w.WriteHeader(http.StatusConflict)
 			return
 		}
-		s.appendChunk(w, r, part, offset)
+		if encoding == "gzip" {
+			data, err := decodeChunk(r.Body, decodedLength, r.Header.Get(chunkDigestHeader))
+			if err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			body = bytes.NewReader(data)
+		}
+		s.appendChunk(w, part, offset, decodedLength, body)
 	case http.MethodPost:
 		if offset != length {
 			w.WriteHeader(http.StatusConflict)
@@ -113,7 +143,32 @@ func (s *receiver) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *receiver) appendChunk(w http.ResponseWriter, r *http.Request, part string, offset int64) {
+func decodeChunk(body io.Reader, length int64, checksum string) ([]byte, error) {
+	compressed := bufio.NewReader(body)
+	decoder, err := gzip.NewReader(compressed)
+	if err != nil {
+		return nil, err
+	}
+	defer decoder.Close()
+	decoder.Multistream(false)
+	data, err := io.ReadAll(io.LimitReader(decoder, length+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) != length {
+		return nil, errors.New("invalid decompressed chunk length")
+	}
+	if _, err := compressed.ReadByte(); err != io.EOF {
+		return nil, errors.New("invalid end of compressed chunk")
+	}
+	sum := sha256.Sum256(data)
+	if hex.EncodeToString(sum[:]) != checksum {
+		return nil, errors.New("invalid decompressed chunk checksum")
+	}
+	return data, nil
+}
+
+func (s *receiver) appendChunk(w http.ResponseWriter, part string, offset, length int64, body io.Reader) {
 	file, err := s.root.OpenFile(part, os.O_WRONLY|os.O_CREATE, 0600)
 	if err != nil {
 		w.WriteHeader(http.StatusInternalServerError)
@@ -124,7 +179,7 @@ func (s *receiver) appendChunk(w http.ResponseWriter, r *http.Request, part stri
 		w.WriteHeader(http.StatusInternalServerError)
 		return
 	}
-	_, err = io.CopyN(file, r.Body, r.ContentLength)
+	_, err = io.CopyN(file, body, length)
 	if err == nil {
 		err = file.Sync()
 	}
@@ -137,7 +192,7 @@ func (s *receiver) appendChunk(w http.ResponseWriter, r *http.Request, part stri
 		w.WriteHeader(status)
 		return
 	}
-	respondOffset(w, r.Method, offset+r.ContentLength)
+	respondOffset(w, http.MethodPatch, offset+length)
 }
 
 func (s *receiver) publish(w http.ResponseWriter, r *http.Request, part, final, id string, length int64) {

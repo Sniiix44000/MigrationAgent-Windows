@@ -2,6 +2,7 @@ package transport
 
 import (
 	"bytes"
+	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
 	"net/http"
@@ -36,7 +37,7 @@ func TestNetworkResumeAfterDisconnect(t *testing.T) {
 	t.Cleanup(first.Close)
 
 	result, err := Send(t.Context(), first.Client(), first.URL, testToken, bytes.NewReader(data), int64(len(data)))
-	if err == nil || !interrupted.Load() || result.SentBytes != chunkSize {
+	if err == nil || !interrupted.Load() || result.SentBytes != chunkSize || result.WireBytes <= 0 || result.WireBytes >= result.SentBytes {
 		t.Fatalf("interrupted transfer: %+v, %v", result, err)
 	}
 	first.Close()
@@ -47,7 +48,7 @@ func TestNetworkResumeAfterDisconnect(t *testing.T) {
 	next := httptest.NewTLSServer(NewReceiver(root, testToken, 3*chunkSize))
 	t.Cleanup(next.Close)
 	result, err = Send(t.Context(), next.Client(), next.URL, testToken, bytes.NewReader(data), int64(len(data)))
-	if err != nil || result.ResumedFrom != chunkSize || result.SentBytes != int64(len(data)-chunkSize) || result.SHA256 != id {
+	if err != nil || result.ResumedFrom != chunkSize || result.SentBytes != int64(len(data)-chunkSize) || result.SHA256 != id || result.WireBytes <= 0 || result.WireBytes >= result.SentBytes {
 		t.Fatalf("resumed transfer: %+v, %v", result, err)
 	}
 	file, err := root.ReadFile(id + ".blob")
@@ -93,6 +94,51 @@ func TestReceiverRejectsInvalidChunksAndDigest(t *testing.T) {
 	request(http.MethodPost, testToken, "", "4", "", 0, http.StatusUnprocessableEntity)
 	if _, err := root.Stat(id + ".blob"); !os.IsNotExist(err) {
 		t.Fatalf("corrupted artifact published: %v", err)
+	}
+}
+
+func TestReceiverRejectsInvalidGzipBeforeWriting(t *testing.T) {
+	root := testRoot(t)
+	handler := NewReceiver(root, testToken, chunkSize)
+	data := bytes.Repeat([]byte("test"), 1024)
+	sum := sha256.Sum256(data)
+	id := hex.EncodeToString(sum[:])
+	var compressed bytes.Buffer
+	encoder := gzip.NewWriter(&compressed)
+	if _, err := encoder.Write(data); err != nil {
+		t.Fatal(err)
+	}
+	if err := encoder.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name     string
+		body     []byte
+		length   int
+		checksum string
+	}{
+		{"truncated", compressed.Bytes()[:compressed.Len()-1], len(data), id},
+		{"excess decoded data", compressed.Bytes(), len(data) - 1, id},
+		{"wrong checksum", compressed.Bytes(), len(data), strings.Repeat("0", 64)},
+		{"trailing bytes", append(bytes.Clone(compressed.Bytes()), 0), len(data), id},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := httptest.NewRequest(http.MethodPatch, artifactPath+id, bytes.NewReader(tc.body))
+			r.Header.Set("Authorization", "Bearer "+testToken)
+			r.Header.Set("Content-Encoding", "gzip")
+			r.Header.Set(lengthHeader, strconv.Itoa(len(data)))
+			r.Header.Set(offsetHeader, "0")
+			r.Header.Set(chunkLengthHeader, strconv.Itoa(tc.length))
+			r.Header.Set(chunkDigestHeader, tc.checksum)
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, r)
+			if w.Code != http.StatusBadRequest {
+				t.Fatalf("invalid compressed chunk returned %d", w.Code)
+			}
+			if _, err := root.Stat("." + id + ".part"); !os.IsNotExist(err) {
+				t.Fatalf("invalid compressed chunk touched the partial file: %v", err)
+			}
+		})
 	}
 }
 

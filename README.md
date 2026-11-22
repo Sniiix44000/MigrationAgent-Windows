@@ -6,7 +6,24 @@ MigrationAgent-Windows est un agent Go conçu pour migrer un serveur physique Wi
 
 **MVP disponible.** Inventaire en lecture seule via PowerShell 5.1, CLI Go et API HTTP locale, avec un même schéma JSON versionné. Le prototype capture un volume NTFS de données via VSS, produit une image RAW et reconstruit une nouvelle image à partir d’un delta. Les artefacts peuvent être envoyés à un récepteur HTTPS et le transfert reprend après une coupure. [Laboratoire de copie à chaud](docs/volume-copy.md) · [Transfert réseau](docs/network-transfer.md)
 
-Le parcours système a validé une base GPT/UEFI capturée à chaud, un delta NTFS sur image RAW et le démarrage isolé d’un clone LVM-thin. Un nouveau cycle applique directement les blocs modifiés au clone LVM-thin. Ce cycle est en pause avant vérification finale. [Reconstruction du disque système](docs/system-disk.md)
+Les commandes delta et gpt-delta produisent des fichiers MAWDLT02. Chaque bloc modifié est stocké en gzip si cela réduit sa taille, ou en brut dans le cas contraire. Le champ storedBytes donne la taille du fichier. Les commandes apply et gpt-apply lisent également les anciens fichiers MAWDLT01.
+
+Sous Linux, `gpt-apply-direct` applique les deux formats de delta sur un volume
+logique LVM classique ou LVM-thin qui contient déjà une copie du disque GPT.
+Arrêtez la VM cible et gardez l'image RAW de référence et le delta stables
+pendant toute l'opération. Le volume doit avoir la même taille que la référence.
+
+```sh
+migrationagent gpt-apply-direct -disk reference.raw -partition 3 -delta windows.delta -target /dev/pve/vm-127-disk-0
+```
+
+Adaptez le numéro de partition, le chemin du volume et, pour un disque à secteurs
+logiques de 4 Kio, ajoutez `-sector-size 4096`. La commande vérifie le delta et
+la cible avant les écritures, puis synchronise et relit la partition NTFS.
+Relancez la même commande après une interruption si chaque secteur correspond
+encore à la référence ou au résultat attendu.
+
+Le parcours système a validé une base GPT/UEFI capturée à chaud, un delta NTFS sur image RAW et le démarrage isolé d’un clone LVM-thin. Le laboratoire a aussi validé l’application directe du delta au clone LVM-thin, jusqu’à l’écran de connexion Windows. [Reconstruction du disque système](docs/system-disk.md)
 
 Le parcours visé s’inspire d’**OpenText Migrate** pour la synchronisation préalable et la bascule planifiée, et de **Veeam Agent for Microsoft Windows** pour la capture à chaud et la reconstruction d’un système complet. [OpenText Migrate](https://www.opentext.com/en/media/data-sheet/opentext-migrate-ds-en.pdf) · [Capture Veeam Agent](https://helpcenter.veeam.com/docs/agentforwindows/userguide/backup_hiw.html) · [Restauration système Veeam Agent](https://helpcenter.veeam.com/docs/agentforwindows/userguide/howto_baremetal_recovery.html)
 
