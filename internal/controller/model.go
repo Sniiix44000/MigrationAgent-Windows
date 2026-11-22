@@ -68,6 +68,7 @@ type Job struct {
 	StartedAt            time.Time  `json:"startedAt"`
 	FinishedAt           *time.Time `json:"finishedAt,omitempty"`
 	Failure              string     `json:"failure,omitempty"`
+	FailureCode          string     `json:"failureCode,omitempty"`
 	Events               []Event    `json:"events"`
 	Metrics              Metrics    `json:"metrics"`
 	SourceLastSuccess    *time.Time `json:"sourceLastSuccess,omitempty"`
@@ -75,6 +76,7 @@ type Job struct {
 	RehearsalStartedAt   *time.Time `json:"rehearsalStartedAt,omitempty"`
 	RehearsalValidatedAt *time.Time `json:"rehearsalValidatedAt,omitempty"`
 	CancelAfterCleanup   bool       `json:"cancelAfterCleanup,omitempty"`
+	WindowsProfileID     string     `json:"windowsProfileId,omitempty"`
 }
 
 type Event struct {
@@ -130,14 +132,18 @@ var workflows = map[string][]Phase{
 }
 
 type state struct {
-	Migrations map[string]*Migration `json:"migrations"`
-	Jobs       map[string]*Job       `json:"jobs"`
-	Requests   map[string]string     `json:"requests"`
-	Audit      []Event               `json:"audit"`
+	Connections           []storedConnection              `json:"connections,omitempty"`
+	WindowsProfiles       map[string]storedWindowsProfile `json:"windowsProfiles,omitempty"`
+	DefaultWindowsProfile string                          `json:"defaultWindowsProfile,omitempty"`
+	Enrollments           map[string]agentIdentity        `json:"enrollments,omitempty"`
+	Migrations            map[string]*Migration           `json:"migrations"`
+	Jobs                  map[string]*Job                 `json:"jobs"`
+	Requests              map[string]string               `json:"requests"`
+	Audit                 []Event                         `json:"audit"`
 }
 
 func emptyState() *state {
-	return &state{Migrations: map[string]*Migration{}, Jobs: map[string]*Job{}, Requests: map[string]string{}}
+	return &state{Migrations: map[string]*Migration{}, Jobs: map[string]*Job{}, Requests: map[string]string{}, Enrollments: map[string]agentIdentity{}}
 }
 
 var errMissing = errors.New("ressource introuvable")

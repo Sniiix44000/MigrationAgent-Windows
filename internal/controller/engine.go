@@ -3,6 +3,7 @@ package controller
 import (
 	"bytes"
 	"context"
+	"crypto/cipher"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
@@ -14,6 +15,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"migrationagent-windows/internal/enrollment"
 )
 
 type Credentials struct {
@@ -22,12 +25,13 @@ type Credentials struct {
 }
 
 type Operation struct {
-	Migration   Migration    `json:"migration"`
-	JobID       string       `json:"jobId"`
-	Kind        string       `json:"kind"`
-	Phase       string       `json:"phase"`
-	Metrics     Metrics      `json:"metrics"`
-	Credentials *Credentials `json:"credentials,omitempty"`
+	Migration   Migration                 `json:"migration"`
+	JobID       string                    `json:"jobId"`
+	Kind        string                    `json:"kind"`
+	Phase       string                    `json:"phase"`
+	Metrics     Metrics                   `json:"metrics"`
+	Credentials *Credentials              `json:"credentials,omitempty"`
+	Enrollment  *enrollment.Configuration `json:"enrollment,omitempty"`
 }
 
 type Runner interface {
@@ -40,18 +44,26 @@ type Hooks map[string]string
 type hookFailure string
 
 var hookFailures = map[hookFailure]string{
-	"target_not_stopped": "la VM cible doit être arrêtée avant cette étape",
-	"disk_binding":       "le disque Proxmox ne correspond plus à la cible configurée",
-	"network_isolation":  "la configuration de la VM ne garantit pas son isolement",
-	"target_agent":       "l’agent d’écriture sur Proxmox est absent ou inexécutable",
-	"target_staging":     "le répertoire de préparation Proxmox est indisponible",
-	"final_hash":         "le SHA-256 de la partition finale ne correspond pas à l’empreinte attendue",
-	"rehearsal_seed":     "restaurer le disque de départ de la VM de répétition",
-	"rehearsal_empty":    "la dernière précopie ne contient aucun secteur modifié à rejouer",
-	"source_connection":  "la connexion au service de capture Windows a échoué",
-	"source_capture":     "la capture Windows a échoué, vérifier le volume et sa référence",
-	"source_transfer":    "le transfert depuis Windows a échoué",
-	"transfer_staging":   "le récepteur n’a pas fourni les fichiers de la génération attendue",
+	"target_not_stopped":  "la VM cible doit être arrêtée avant cette étape",
+	"disk_binding":        "le disque Proxmox ne correspond plus à la cible configurée",
+	"network_isolation":   "la configuration de la VM ne garantit pas son isolement",
+	"target_agent":        "l’agent d’écriture sur Proxmox est absent ou inexécutable",
+	"target_staging":      "le répertoire de préparation Proxmox est indisponible",
+	"final_hash":          "le SHA-256 de la partition finale ne correspond pas à l’empreinte attendue",
+	"rehearsal_seed":      "restaurer le disque de départ de la VM de répétition",
+	"rehearsal_empty":     "la dernière précopie ne contient aucun secteur modifié à rejouer",
+	"source_connection":   "la connexion au service de capture Windows a échoué",
+	"source_capture":      "la capture Windows a échoué, vérifier le volume et sa référence",
+	"source_transfer":     "le transfert depuis Windows a échoué",
+	"transfer_staging":    "le récepteur n’a pas fourni les fichiers de la génération attendue",
+	"installer_integrity": "l’empreinte de l’installateur ne correspond pas à la version approuvée",
+	"deployment_source":   "aucun accès de déploiement n’est configuré pour cette source. Utiliser l’installation locale.",
+	"deployment_smb":      "l’accès SMB à ADMIN$ a échoué. Vérifier l’adresse et le compte, ou installer localement.",
+	"deployment_copy":     "la copie ou le nettoyage du paquet sur ADMIN$ a échoué",
+	"deployment_launcher": "le site ne dispose pas d’un lancement autorisé. Installer l’agent localement.",
+	"deployment_policy":   "la politique Windows a bloqué le lancement de l’installateur",
+	"deployment_install":  "l’installateur a échoué. Vérifier son journal et le service MigrationAgent.",
+	"enrollment_timeout":  "aucun inventaire authentifié reçu. Vérifier le service Windows et son accès HTTPS au contrôleur.",
 }
 
 func (failure hookFailure) Error() string { return hookFailures[failure] }
@@ -138,15 +150,25 @@ func (s Simulator) Run(ctx context.Context, op Operation) (Metrics, error) {
 }
 
 type Engine struct {
-	store      Store
-	runner     Runner
-	simulation bool
-	secrets    sync.Map
-	wake       chan struct{}
+	profileCipher cipher.AEAD
+	store         Store
+	runner        Runner
+	simulation    bool
+	agentOrigin   string
+	secrets       sync.Map
+	wake          chan struct{}
 }
 
 func NewEngine(store Store, runner Runner, simulation bool) *Engine {
 	return &Engine{store: store, runner: runner, simulation: simulation, wake: make(chan struct{}, 1)}
+}
+
+func (e *Engine) SetAgentOrigin(origin string) error {
+	normalized, err := enrollment.HTTPSOrigin(origin)
+	if err == nil {
+		e.agentOrigin = normalized
+	}
+	return err
 }
 
 func (e *Engine) Recover(ctx context.Context) error {
@@ -214,13 +236,31 @@ func (e *Engine) work(ctx context.Context) (bool, error) {
 		m := s.Migrations[j.MigrationID]
 		phase := workflows[j.Kind][j.Step].Key
 		if j.Kind == "deploy" && !e.simulation {
-			value, ok := e.secrets.Load(j.ID)
-			if !ok {
+			if j.WindowsProfileID != "" {
+				credentials, profileErr := e.profileCredentials(s, j.WindowsProfileID)
+				if profileErr != nil {
+					missingCredentials = true
+					j.requireReconciliation(now, profileErr.Error())
+					return nil
+				}
+				op.Credentials = credentials
+			} else if value, ok := e.secrets.Load(j.ID); ok {
+				op.Credentials = value.(*Credentials)
+			} else {
 				missingCredentials = true
-				j.fail(m, now, "ressaisir les identifiants et relancer le déploiement")
+				j.requireReconciliation(now, "ressaisir le compte Windows pour reprendre cette étape")
 				return nil
 			}
-			op.Credentials = value.(*Credentials)
+			if phase == "install_agent" && e.agentOrigin != "" {
+				config, issueErr := issueEnrollment(s, m, e.agentOrigin, now)
+				if issueErr != nil {
+					missingCredentials = true
+					j.fail(m, now, issueErr.Error())
+					e.secrets.Delete(j.ID)
+					return nil
+				}
+				op.Enrollment = config
+			}
 		}
 		j.State = "running"
 		j.record(now, "controller", phase, "started")
@@ -231,14 +271,34 @@ func (e *Engine) work(ctx context.Context) (bool, error) {
 	if err != nil || op.JobID == "" {
 		return missingCredentials, err
 	}
+	started := time.Now()
+	attributes := []any{"job", op.JobID, "kind", op.Kind, "phase", op.Phase}
+	slog.Info("migration phase started", attributes...)
 	phaseCtx, cancel := context.WithTimeout(ctx, 2*time.Hour)
-	metrics, runErr := e.runner.Run(phaseCtx, op)
+	var metrics Metrics
+	var runErr error
+	if op.Phase == "verify_enrollment" && e.agentOrigin != "" {
+		metrics, runErr = e.waitForEnrollment(phaseCtx, op.Migration.ID)
+	} else if op.Phase == "inventory" && e.agentOrigin != "" && op.Migration.AgentReady && op.Migration.Inventory != nil {
+		metrics.Inventory = op.Migration.Inventory
+	} else {
+		metrics, runErr = e.runner.Run(phaseCtx, op)
+	}
 	cancel()
+	if op.Phase != "verify_enrollment" || e.agentOrigin == "" {
+		if runErr == nil {
+			runErr = checkMetrics(op.Phase, metrics)
+		}
+	}
+	logCode := "PHASE_COMPLETED"
+	if runErr != nil {
+		logCode = phaseFailureCode(runErr)
+	} else if op.Phase == "check_cutover" && metrics.EstimatedDowntimeMillis > int64(op.Migration.BudgetSeconds)*1000 {
+		logCode = "CUTOVER_BUDGET_EXCEEDED"
+	}
+	slog.Info("migration phase finished", append(attributes, "code", logCode, "elapsed_ms", time.Since(started).Milliseconds())...)
 	if ctx.Err() != nil {
 		return true, ctx.Err()
-	}
-	if runErr == nil {
-		runErr = checkMetrics(op.Phase, metrics)
 	}
 	err = e.store.Update(ctx, func(s *state) error {
 		j := s.Jobs[op.JobID]
@@ -253,6 +313,7 @@ func (e *Engine) work(ctx context.Context) (bool, error) {
 			if errors.As(runErr, &failure) {
 				reason = failure.Error()
 			}
+			j.FailureCode = phaseFailureCode(runErr)
 			switch op.Phase {
 			case "transfer", "transfer_final", "apply", "apply_final", "verify", "verify_final",
 				"rehearse_delta", "boot_rehearsal", "stop_rehearsal", "boot_target", "isolate_target":
@@ -261,6 +322,7 @@ func (e *Engine) work(ctx context.Context) (bool, error) {
 				j.fail(m, now, reason)
 			}
 		} else if op.Phase == "check_cutover" && metrics.EstimatedDowntimeMillis > int64(m.BudgetSeconds)*1000 {
+			j.FailureCode = "CUTOVER_BUDGET_EXCEEDED"
 			mergeMetrics(&j.Metrics, metrics)
 			j.fail(m, now, "l’estimation du dernier cycle dépasse le budget de coupure")
 		} else {
@@ -275,6 +337,14 @@ func (e *Engine) work(ctx context.Context) (bool, error) {
 		return nil
 	})
 	return true, err
+}
+
+func phaseFailureCode(err error) string {
+	var failure hookFailure
+	if errors.As(err, &failure) {
+		return strings.ToUpper(string(failure))
+	}
+	return "PHASE_FAILED"
 }
 
 func checkMetrics(phase string, m Metrics) error {
@@ -328,6 +398,9 @@ func mergeMetrics(dst *Metrics, m Metrics) {
 
 func (e *Engine) ready(kind string) error {
 	for _, phase := range workflows[kind] {
+		if e.agentOrigin != "" && (phase.Key == "verify_enrollment" || phase.Key == "inventory") {
+			continue
+		}
 		if phase.Prompt == "" && !e.runner.Ready(phase.Key) {
 			return problem{"adaptateur non configuré pour " + phase.Label}
 		}

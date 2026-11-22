@@ -7,22 +7,87 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
+	"time"
 
+	"migrationagent-windows/internal/diagnostics"
 	"migrationagent-windows/internal/inventory"
 )
 
 func main() {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-	if code := run(ctx, os.Args[1:], os.Stdout, os.Stderr, inventory.NewLocalProvider(os.Stderr)); code != 0 {
+	args := os.Args[1:]
+	step := commandName(args)
+	start := time.Now()
+	logs := agentLogDirectory()
+	_ = diagnostics.Write(logs, "agent", step, "OPERATION_STARTED", "Opération démarrée.", 0)
+	if code := run(ctx, args, os.Stdout, os.Stderr, inventory.NewLocalProvider(os.Stderr)); code != 0 {
+		failure, message := commandFailure(step)
+		if code == 2 {
+			failure, message = "OPERATION_INVALID_ARGUMENTS", "Vérifier la syntaxe et les paramètres de la commande."
+		}
+		fmt.Fprintf(os.Stderr, "migrationagent [%s/%s] %s\n", step, failure, message)
+		_ = diagnostics.Write(logs, "agent", step, failure, message, time.Since(start))
 		os.Exit(code)
 	}
+	_ = diagnostics.Write(logs, "agent", step, "OPERATION_COMPLETED", "Opération terminée.", time.Since(start))
+}
+
+func commandFailure(step string) (string, string) {
+	switch step {
+	case "inventory":
+		return "INVENTORY_FAILED", "La collecte a échoué. Vérifier les droits et les services d’inventaire Windows."
+	case "serve", "service":
+		return "AGENT_SERVICE_FAILED", "Le service de l’agent a échoué. Vérifier sa configuration et son journal."
+	case "install-service":
+		return "AGENT_SERVICE_INSTALL_FAILED", "Vérifier les droits administrateur, la configuration et l’état du service."
+	case "remove-service":
+		return "AGENT_SERVICE_REMOVE_FAILED", "Vérifier l’arrêt des opérations et le nettoyage des clichés VSS de l’agent."
+	case "capture", "snapshot-info":
+		return "CAPTURE_FAILED", "Vérifier le volume source, le cliché VSS et l’espace de travail."
+	case "send", "receive":
+		return "TRANSFER_FAILED", "Vérifier le réseau, les accès HTTPS et l’espace du récepteur."
+	case "delta", "gpt-delta":
+		return "DELTA_FAILED", "Vérifier la capture et l’image de référence du delta."
+	case "apply", "gpt-apply", "gpt-apply-direct":
+		return "DISK_APPLY_FAILED", "Vérifier le disque cible, le delta et son empreinte."
+	default:
+		return "OPERATION_FAILED", "Opération en échec. Consulter le diagnostic de la commande."
+	}
+}
+
+func commandName(args []string) string {
+	if len(args) != 0 {
+		switch args[0] {
+		case "inventory", "serve", "snapshot-info", "capture", "delta", "apply", "send", "receive",
+			"gpt-info", "gpt-extract", "gpt-partition-hash", "gpt-assemble", "gpt-delta", "gpt-apply",
+			"gpt-apply-direct", "service", "install-service", "remove-service":
+			return args[0]
+		}
+	}
+	return "invalid-command"
+}
+
+func agentLogDirectory() string {
+	if directory := os.Getenv("MIGRATION_AGENT_LOG_DIR"); directory != "" {
+		return directory
+	}
+	if state, err := serviceStateDirectory(); err == nil {
+		logs := filepath.Join(state, "Logs")
+		if info, err := os.Stat(logs); err == nil && info.IsDir() {
+			return logs
+		}
+	}
+	return ""
 }
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer, provider inventory.Provider) int {
 	if len(args) > 0 {
 		switch args[0] {
+		case "service", "install-service", "remove-service":
+			return runService(ctx, args, stderr, provider)
 		case "snapshot-info":
 			return runSnapshotInfo(ctx, args[1:], stdout, stderr)
 		case "capture", "delta", "apply":
