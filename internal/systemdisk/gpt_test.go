@@ -34,6 +34,7 @@ func TestAssembleGPTReplacesOnlyWindowsVolume(t *testing.T) {
 				t.Fatalf("partition extraction mismatch: %v", err)
 			}
 			replacement[sector] = 90
+			replacement[2*sector] = 91
 			out := newOutput(t, "reconstructed.raw")
 			if err := Assemble(t.Context(), out, source, layout, 3, bytes.NewReader(replacement)); err != nil {
 				t.Fatal(err)
@@ -72,6 +73,31 @@ func TestAssembleGPTReplacesOnlyWindowsVolume(t *testing.T) {
 				t.Fatal("accepted an incomplete partition delta")
 			}
 
+			direct := newOutput(t, "direct.raw")
+			partial := bytes.Clone(disk)
+			partial[windows.Offset+int64(sector)] = 90
+			if _, err := direct.Write(partial); err != nil {
+				t.Fatal(err)
+			}
+			target := sizeKnownFile{direct, int64(len(partial))}
+			if err := ApplyDirect(t.Context(), target, source, sector, 3, bytes.NewReader(patch[:len(patch)-1])); err == nil {
+				t.Fatal("direct apply accepted an incomplete partition delta")
+			}
+			data, err = os.ReadFile(direct.Name())
+			if err != nil || !bytes.Equal(data, partial) {
+				t.Fatalf("failed preflight modified the target: %v", err)
+			}
+			if err := ApplyDirect(t.Context(), target, source, sector, 3, bytes.NewReader(patch)); err != nil {
+				t.Fatal(err)
+			}
+			data, err = os.ReadFile(direct.Name())
+			if err != nil || !bytes.Equal(data, expected) {
+				t.Fatalf("direct apply did not reconstruct the expected disk: %v", err)
+			}
+			if err := ApplyDirect(t.Context(), target, source, sector, 3, bytes.NewReader(patch)); err != nil {
+				t.Fatalf("retry on fully updated target: %v", err)
+			}
+
 			replacement[72]++
 			if err := Assemble(t.Context(), newOutput(t, "wrong.raw"), source, layout, 3, bytes.NewReader(replacement)); err == nil ||
 				!strings.Contains(err.Error(), "serial") {
@@ -80,6 +106,13 @@ func TestAssembleGPTReplacesOnlyWindowsVolume(t *testing.T) {
 		})
 	}
 }
+
+type sizeKnownFile struct {
+	*os.File
+	size int64
+}
+
+func (f sizeKnownFile) Size() int64 { return f.size }
 
 func TestReadLayoutRejectsDamagedBackupGPT(t *testing.T) {
 	disk := fixture(t, 512)

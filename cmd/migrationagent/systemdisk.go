@@ -21,14 +21,19 @@ func runSystemDisk(ctx context.Context, args []string, stdout, stderr io.Writer)
 	sector := flags.Uint("sector-size", 512, "logical sector size (512 or 4096)")
 	var partition *int
 	var output, input *string
+	direct := command == "gpt-apply-direct"
 	if command != "gpt-info" {
 		partition = flags.Int("partition", 0, "one-based GPT partition number")
-		output = flags.String("output", "", "new RAW output file")
+		if direct {
+			output = flags.String("target", "", "offline Linux block device to update in place")
+		} else {
+			output = flags.String("output", "", "new RAW output file")
+		}
 	}
 	if command == "gpt-assemble" || command == "gpt-delta" {
 		input = flags.String("volume", "", "replacement NTFS partition image")
 	}
-	if command == "gpt-apply" {
+	if command == "gpt-apply" || direct {
 		input = flags.String("delta", "", "NTFS partition delta")
 	}
 	if err := flags.Parse(args[1:]); err != nil {
@@ -75,6 +80,14 @@ func systemDisk(ctx context.Context, stdout io.Writer, command, diskPath string,
 		return err
 	}
 	defer replacement.Close()
+	if command == "gpt-apply-direct" {
+		target, err := openDirectTarget(*output)
+		if err != nil {
+			return err
+		}
+		applyErr := systemdisk.ApplyDirect(ctx, target, disk, sector, *partition, replacement)
+		return errors.Join(applyErr, target.Close())
+	}
 	var stats replication.DeltaStats
 	err = publishFile(*output, func(file *os.File) error {
 		switch command {

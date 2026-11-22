@@ -3,6 +3,7 @@ package replication
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
@@ -13,7 +14,10 @@ import (
 
 const blockSize = 1 << 20
 
-var deltaMagic = [8]byte{'M', 'A', 'W', 'D', 'L', 'T', '0', '1'}
+var (
+	deltaMagicV1 = [8]byte{'M', 'A', 'W', 'D', 'L', 'T', '0', '1'}
+	deltaMagicV2 = [8]byte{'M', 'A', 'W', 'D', 'L', 'T', '0', '2'}
+)
 
 type Image interface {
 	io.ReaderAt
@@ -21,6 +25,7 @@ type Image interface {
 }
 
 type DeltaStats struct {
+	StoredBytes   int64 `json:"storedBytes"`
 	Size          int64 `json:"size"`
 	ChangedBlocks int64 `json:"changedBlocks"`
 	ChangedBytes  int64 `json:"changedBytes"`
@@ -48,15 +53,20 @@ func Delta(ctx context.Context, dst io.WriteSeeker, base, current Image) (DeltaS
 	if size <= 0 || size != current.Size() {
 		return DeltaStats{}, errors.New("base and current images must have the same positive size")
 	}
-	header := deltaHeader{Magic: deltaMagic, Size: size}
+	header := deltaHeader{Magic: deltaMagicV2, Size: size}
 	if err := binary.Write(dst, binary.LittleEndian, header); err != nil {
 		return DeltaStats{}, err
 	}
 
-	stats := DeltaStats{Size: size}
+	stats := DeltaStats{Size: size, StoredBytes: int64(binary.Size(header))}
+	var compressed bytes.Buffer
+	encoder, err := gzip.NewWriterLevel(&compressed, gzip.BestSpeed)
+	if err != nil {
+		return DeltaStats{}, err
+	}
 	baseHash, finalHash := sha256.New(), sha256.New()
 	currentData := make([]byte, blockSize)
-	err := scan(ctx, base, func(offset int64, original []byte) error {
+	err = scan(ctx, base, func(offset int64, original []byte) error {
 		revised := currentData[:len(original)]
 		if err := readBlock(current, revised, offset); err != nil {
 			return err
@@ -69,9 +79,26 @@ func Delta(ctx context.Context, dst io.WriteSeeker, base, current Image) (DeltaS
 		if err := binary.Write(dst, binary.LittleEndian, offset); err != nil {
 			return err
 		}
-		if _, err := dst.Write(revised); err != nil {
+		compressed.Reset()
+		encoder.Reset(&compressed)
+		_, writeErr := encoder.Write(revised)
+		if err := errors.Join(writeErr, encoder.Close()); err != nil {
 			return err
 		}
+		payload := revised
+		var compressedLength uint32
+		// A zero length marks an uncompressed block of the expected image length.
+		if compressed.Len() < len(revised) {
+			payload = compressed.Bytes()
+			compressedLength = uint32(len(payload))
+		}
+		if err := binary.Write(dst, binary.LittleEndian, compressedLength); err != nil {
+			return err
+		}
+		if _, err := dst.Write(payload); err != nil {
+			return err
+		}
+		stats.StoredBytes += 8 + 4 + int64(len(payload))
 		stats.ChangedBlocks++
 		stats.ChangedBytes += int64(len(revised))
 		return nil
@@ -93,7 +120,7 @@ func Apply(ctx context.Context, dst io.Writer, base Image, delta io.Reader) erro
 	if err := binary.Read(delta, binary.LittleEndian, &header); err != nil {
 		return fmt.Errorf("read delta header: %w", err)
 	}
-	if header.Magic != deltaMagic || header.Size <= 0 || header.Size != base.Size() {
+	if (header.Magic != deltaMagicV1 && header.Magic != deltaMagicV2) || header.Size <= 0 || header.Size != base.Size() {
 		return errors.New("invalid delta format or incompatible base size")
 	}
 
@@ -105,7 +132,7 @@ func Apply(ctx context.Context, dst io.Writer, base Image, delta io.Reader) erro
 	err = scan(ctx, base, func(offset int64, data []byte) error {
 		baseHash.Write(data)
 		if offset == next {
-			if _, err := io.ReadFull(delta, data); err != nil {
+			if err := readDeltaBlock(delta, data, header.Magic == deltaMagicV2); err != nil {
 				return fmt.Errorf("read delta block at %d: %w", offset, err)
 			}
 			next, err = readOffset(delta, offset, header.Size)
@@ -125,6 +152,42 @@ func Apply(ctx context.Context, dst io.Writer, base Image, delta io.Reader) erro
 	}
 	if !bytes.Equal(header.Final[:], finalHash.Sum(nil)) {
 		return errors.New("final image SHA-256 does not match the delta")
+	}
+	return nil
+}
+
+func readDeltaBlock(delta io.Reader, data []byte, version2 bool) error {
+	var compressedLength uint32
+	if version2 {
+		if err := binary.Read(delta, binary.LittleEndian, &compressedLength); err != nil {
+			return err
+		}
+	}
+	if compressedLength == 0 {
+		_, err := io.ReadFull(delta, data)
+		return err
+	}
+	if uint64(compressedLength) >= uint64(len(data)) {
+		return errors.New("invalid compressed block length")
+	}
+	payload := make([]byte, compressedLength)
+	if _, err := io.ReadFull(delta, payload); err != nil {
+		return err
+	}
+	compressed := bytes.NewReader(payload)
+	decoder, err := gzip.NewReader(compressed)
+	if err != nil {
+		return err
+	}
+	defer decoder.Close()
+	decoder.Multistream(false)
+	if _, err := io.ReadFull(decoder, data); err != nil {
+		return err
+	}
+	// Read through the trailer to verify its checksum and require one member.
+	var extra [1]byte
+	if n, err := io.ReadFull(decoder, extra[:]); n != 0 || err != io.EOF || compressed.Len() != 0 {
+		return errors.New("invalid compressed block size, checksum or trailer")
 	}
 	return nil
 }
