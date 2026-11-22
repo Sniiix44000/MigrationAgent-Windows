@@ -53,7 +53,7 @@ Pour le cycle suivant, la source et la cible doivent utiliser la même générat
 | Copie initiale | Disque GPT de 80 Gio vérifié par SHA-256. La réplique a atteint le bureau Windows en réseau isolé. |
 | Delta à chaud sur clone RAW | 32 595 blocs différents sur 80 902 comparés. 7,90 Go compressés transférés. Empreinte de la plage VSS, GPT et fichier témoin vérifiés. |
 | Démarrage depuis un clone LVM-thin | Disque de référence identique à l’image RAW vérifiée. Un clone isolé a atteint l’écran de verrouillage Windows. |
-| Nouveau delta appliqué directement sur LVM-thin | Essai en pause avec le candidat à l’arrêt. Dernier pointage à 8 448 blocs comparés, 2 166 écrits et 977 Mo compressés transférés. Contrôles finaux et démarrage en attente. |
+| Delta direct repris sur LVM-thin | 36 673 blocs corrigés sur 80 804 comparés. 16,96 Go compressés pour 38,45 Go bruts. SHA-256 NTFS, GPT et fichier témoin vérifiés. Démarrage isolé jusqu’à l’écran de verrouillage Windows. |
 
 Après le redimensionnement de `C:` et de WinRE, le script de laboratoire a vérifié l’offset et la nouvelle taille de `C:`, la limite de lecture du cliché et la présence du secteur d’amorçage NTFS de secours. La validation du prochain démarrage dépend de l’achèvement du delta, du contrôle des régions hors VSS et de la vérification des deux GPT. La qualification des applications et la durée de la bascule restent à mesurer.
 
