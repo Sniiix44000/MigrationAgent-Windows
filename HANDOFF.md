@@ -2,6 +2,14 @@
 
 **Objectif** — Répéter la précopie d’un disque système Windows GPT/UEFI vers l’hyperviseur cible, puis mesurer une bascule de laboratoire. La source est un Windows Server 2025 sous VMware avec un disque GPT de 80 Gio, des secteurs logiques de 512 octets et `C:` en partition 3.
 
+## Confiance TLS de l’agent Windows
+
+**Qualification du 27 novembre 2026.** Le CT 108 a été mis à jour via l’installateur et a conservé la fiche W10-REBOND. Le fichier `/etc/systemd/system/migrationcontroller.service.d/35-agent-trust.conf` fait provisionner le certificat de laboratoire avec l’enrôlement. L’ancien agent a été désinstallé et révoqué. L’agent Windows `0.0.1` tourne sur W10-REBOND (VM 106) et utilise le certificat provisionné. Le certificat de laboratoire a été retiré du magasin racine de la VM. Après redémarrage du service, le contrôleur a accepté un nouvel inventaire à 21 h 14 (Paris). La qualification couvre l’enrôlement et la remontée d’inventaire.
+
+Le certificat autosigné du CT expire le 27 décembre 2026. Pour renouveler le certificat serveur sans réenrôler les agents, utiliser une racine d’autorité interne stable et inscrire cette racine dans les nouveaux fichiers d’enrôlement. [Configuration HTTPS des agents](docs/controller-web.md#https-des-agents-avec-une-autorité-privée)
+
+Un test HTTPS automatisé confirme qu’un même client, avec la seule racine provisionnée à l’enrôlement, accepte deux certificats serveur successifs émis par cette racine pour la même adresse. La suite Go complète passe. Ce test utilise une autorité éphémère et ne change pas le certificat du CT 108.
+
 ## Reprendre ici
 
 **État au 22 novembre 2026.** Le contrôleur Web gère les précopies, les répétitions, les bascules et les retours avec PostgreSQL. Le raccordement VSS/HTTPS et la reprise PostgreSQL ont été vérifiés localement. Le pilotage de Proxmox par le contrôleur reste à qualifier sur le site.

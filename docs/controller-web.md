@@ -4,6 +4,14 @@ Le contrôleur sert une interface en français et une API JSON sous `/v1`. Il su
 
 La sélection des cibles par l’API Proxmox et les bascules de groupe à l’heure de Paris sont prévues dans la [feuille de route du pilote](architecture.md#feuille-de-route-du-pilote). Les étapes ci-dessous décrivent le parcours de bascule individuelle.
 
+## HTTPS des agents avec une autorité privée
+
+Le contrôleur peut joindre un certificat de confiance PEM au fichier d’enrôlement. Sur Linux, renseigner `MIGRATION_CONTROLLER_AGENT_TRUST_CERT` avec le chemin de ce certificat dans `/etc/migrationcontroller/controller.env`, puis redémarrer `migrationcontroller.service`. En lancement direct, l’option `-agent-trust-cert` accepte le même chemin. Cette option requiert `-agent-origin`. Le fichier doit contenir un seul certificat public PEM de 4 Kio maximum et être lisible par le service.
+
+Utiliser de préférence le certificat racine autosigné d’une autorité interne qui signe le certificat HTTPS du contrôleur. Le contrôleur doit servir la chaîne intermédiaire éventuelle. Le nom DNS ou l’adresse IP configurée dans l’origine HTTPS doit figurer dans les SAN du certificat serveur. Le renouvellement du certificat serveur fonctionne avec les agents déjà déployés tant que cette chaîne remonte à la même racine. Un certificat serveur directement autosigné fonctionne aussi. Son remplacement nécessite de préparer un nouveau fichier d’enrôlement et de réenrôler les agents. Un remplacement de la racine interne nécessite la même opération.
+
+Distribuer le fichier d’enrôlement par un canal d’administration authentifié. Installer d’abord la version de l’agent qui prend en charge ce champ. Windows conserve son magasin de confiance système. L’agent vérifie le nom et la validité du certificat HTTPS avec le certificat provisionné, pour ses propres rapports uniquement. Les fichiers d’enrôlement existants sans certificat continuent à utiliser la confiance Windows.
+
 ## Essayer le parcours sur le poste de développement
 
 ```powershell

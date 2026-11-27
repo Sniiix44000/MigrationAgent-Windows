@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -237,7 +238,16 @@ func (a agentService) Execute(_ []string, requests <-chan svc.ChangeRequest, sta
 
 func (a agentService) reportInventories(ctx context.Context, name string, config serviceConfiguration) {
 	a.log("service", "SERVICE_STARTED", "Service démarré.", 0)
+	roots, err := enrollment.TrustPool(config.TrustPEM)
+	if err != nil {
+		a.log("enrollment", "ENROLLMENT_TRUST_INVALID", "Certificat provisionné invalide. Télécharger un fichier d’enrôlement à jour.", 0)
+		return
+	}
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots}
+	defer transport.CloseIdleConnections()
 	client := http.Client{
+		Transport:     transport,
 		Timeout:       30 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
@@ -331,6 +341,10 @@ func readServiceConfiguration(file string) (serviceConfiguration, error) {
 		return config, errors.New("invalid enrollment configuration")
 	}
 	config.Origin, err = enrollment.HTTPSOrigin(config.Origin)
+	if err != nil {
+		return config, err
+	}
+	_, err = enrollment.TrustPool(config.TrustPEM)
 	return config, err
 }
 
