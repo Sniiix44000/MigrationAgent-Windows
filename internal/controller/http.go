@@ -423,7 +423,7 @@ func NewHandler(e *Engine, accounts map[string]Account, anonymousDemo bool) http
 				return nil
 			}
 			var err error
-			config, err = issueEnrollment(s, m, e.agentOrigin, now)
+			config, err = e.issueEnrollment(s, m, now)
 			return err
 		})
 		if err != nil {

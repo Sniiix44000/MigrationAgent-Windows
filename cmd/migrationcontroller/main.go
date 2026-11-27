@@ -36,6 +36,7 @@ func run(ctx context.Context) error {
 	hookFile := flag.String("hooks", "", "path to JSON phase-to-executable configuration")
 	agentFile := flag.String("agents", "", "path to approved source inventory endpoints")
 	agentOrigin := flag.String("agent-origin", "", "public HTTPS origin for enrolled Windows agents")
+	agentTrust := flag.String("agent-trust-cert", os.Getenv("MIGRATION_CONTROLLER_AGENT_TRUST_CERT"), "PEM trust certificate provisioned only to enrolled agents")
 	profileKey := flag.String("windows-profile-key", os.Getenv("MIGRATION_CONTROLLER_WINDOWS_PROFILE_KEY_FILE"), "file containing the base64-encoded Windows profile encryption key")
 	cert := flag.String("tls-cert", "", "TLS certificate chain")
 	key := flag.String("tls-key", "", "TLS private key")
@@ -45,6 +46,9 @@ func run(ctx context.Context) error {
 	}
 	if (*cert == "") != (*key == "") {
 		return errors.New("provide both TLS certificate and key")
+	}
+	if *agentTrust != "" && *agentOrigin == "" {
+		return errors.New("agent trust requires an agent HTTPS origin")
 	}
 	if *demo && (*hookFile != "" || *agentFile != "" || *agentOrigin != "") {
 		return errors.New("demo does not use live adapters")
@@ -130,6 +134,15 @@ func run(ctx context.Context) error {
 	}
 	if *agentOrigin != "" {
 		if err := engine.SetAgentOrigin(*agentOrigin); err != nil {
+			return err
+		}
+	}
+	if *agentTrust != "" {
+		trusted, err := os.ReadFile(*agentTrust)
+		if err != nil {
+			return errors.New("cannot read the agent trust certificate")
+		}
+		if err := engine.SetAgentTrustPEM(string(trusted)); err != nil {
 			return err
 		}
 	}

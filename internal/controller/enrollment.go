@@ -26,13 +26,13 @@ func secretHash(secret string) string {
 	return hex.EncodeToString(hash[:])
 }
 
-func issueEnrollment(s *state, m *Migration, origin string, now time.Time) (*enrollment.Configuration, error) {
+func (e *Engine) issueEnrollment(s *state, m *Migration, now time.Time) (*enrollment.Configuration, error) {
 	if m.AgentReady || s.Enrollments[m.ID].TokenHash != "" {
 		return nil, problem{"l’agent est déjà enrôlé pour cette source"}
 	}
 	code := enrollment.Secret()
 	s.Enrollments[m.ID] = agentIdentity{CodeHash: secretHash(code), ExpiresAt: now.Add(time.Hour)}
-	return &enrollment.Configuration{Origin: origin, MigrationID: m.ID, Code: code}, nil
+	return &enrollment.Configuration{Origin: e.agentOrigin, MigrationID: m.ID, Code: code, TrustPEM: e.agentTrustPEM}, nil
 }
 
 func (e *Engine) receiveAgentReport(w http.ResponseWriter, r *http.Request) {

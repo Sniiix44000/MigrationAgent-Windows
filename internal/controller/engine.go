@@ -155,6 +155,7 @@ type Engine struct {
 	runner        Runner
 	simulation    bool
 	agentOrigin   string
+	agentTrustPEM string
 	secrets       sync.Map
 	wake          chan struct{}
 }
@@ -169,6 +170,14 @@ func (e *Engine) SetAgentOrigin(origin string) error {
 		e.agentOrigin = normalized
 	}
 	return err
+}
+
+func (e *Engine) SetAgentTrustPEM(trustPEM string) error {
+	if _, err := enrollment.TrustPool(trustPEM); err != nil {
+		return err
+	}
+	e.agentTrustPEM = trustPEM
+	return nil
 }
 
 func (e *Engine) Recover(ctx context.Context) error {
@@ -252,7 +261,7 @@ func (e *Engine) work(ctx context.Context) (bool, error) {
 				return nil
 			}
 			if phase == "install_agent" && e.agentOrigin != "" {
-				config, issueErr := issueEnrollment(s, m, e.agentOrigin, now)
+				config, issueErr := e.issueEnrollment(s, m, now)
 				if issueErr != nil {
 					missingCredentials = true
 					j.fail(m, now, issueErr.Error())
