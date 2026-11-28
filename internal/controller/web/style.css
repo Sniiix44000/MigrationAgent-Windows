@@ -129,7 +129,7 @@ button.danger { color: #9b392c; }
 .entry-content { padding: 0 20px 15px 38px; overflow-wrap: anywhere; }
 .entry-content ol { margin-top: 0; padding-left: 20px; }
 .entry-content a { color: var(--accent); }
-.journal-settings h2 { padding: 17px 19px 8px; font-size: 14px; }
+.journal-settings > summary { padding: 14px 19px; font-weight: 650; cursor: pointer; border-top: 1px solid var(--stroke); }
 .journal-settings .row + .row { border-top: 1px solid var(--stroke); }
 .journal-footer:has(button:not([hidden])) { padding: 10px 12px; border-top: 1px solid var(--stroke); }
 .batch-header, .deployment-row { padding: 14px 19px; }

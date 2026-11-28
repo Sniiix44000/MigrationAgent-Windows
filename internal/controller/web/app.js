@@ -418,13 +418,8 @@ function renderJournal() {
         (e.message ? ' · ' + html(e.message) : '') + '</li>').join('') +
       '</ol><a href="/v1/jobs/' + encodeURIComponent(j.id) + '/log">Télécharger le journal</a></div></details>';
   }).join('');
-  const settingHistory = filtered ? '' : [...(model.audit ?? [])].reverse().map(e => '<div class="row"><strong>' +
-    html(({ migration_created: 'Migration créée', migration_updated: 'Paramètres modifiés',
-      agent_enrolled: 'Agent enrôlé', agent_revoked: 'Enrôlement retiré' })[e.action] ?? e.action) + '</strong><span>' +
-    html(labelFor(e.step)) + ' · ' + html(e.actor) + '</span><time datetime="' + html(e.at) + '">' + html(date(e.at)) + '</time></div>').join('');
   const empty = filtered ? 'Aucune opération ne correspond aux filtres.' : 'Aucune opération enregistrée.';
-  const markup = (operationHistory || '<p class="empty">' + empty + '</p>') +
-    (settingHistory ? '<section class="journal-settings"><h2>Modifications des migrations et des agents</h2>' + settingHistory + '</section>' : '');
+  const markup = operationHistory || '<p class="empty">' + empty + '</p>';
   if (markup !== latestHistory) {
     $('history').innerHTML = markup;
     latestHistory = markup;
@@ -435,6 +430,62 @@ function renderJournal() {
     (matches.length === 1 ? ' opération' : ' opérations');
   if ($('journal-count').textContent !== count) $('journal-count').textContent = count;
 }
+
+const auditPanel = $('audit-panel');
+const auditStatus = $('audit-status');
+const auditMore = $('audit-more');
+const auditRefresh = $('audit-refresh');
+const auditActions = {
+  migration_created: 'Migration créée', migration_updated: 'Paramètres modifiés',
+  agent_enrolled: 'Agent enrôlé', agent_revoked: 'Enrôlement retiré',
+  windows_profile_created: 'Profil Windows créé', windows_profile_default_changed: 'Profil par défaut modifié'
+};
+let auditLookup;
+let auditBefore = 0;
+
+async function loadAudit(append = false) {
+  auditLookup?.abort();
+  auditLookup = new AbortController();
+  const { signal } = auditLookup;
+  const list = $('audit-entries');
+  const query = new URLSearchParams();
+  const migration = $('journal-migration').value;
+  const action = $('audit-action').value;
+  if (migration) query.set('migration', migration);
+  if (action) query.set('action', action);
+  if (append) query.set('before', auditBefore);
+  else {
+    list.replaceChildren();
+    auditBefore = 0;
+    auditMore.hidden = true;
+  }
+  auditRefresh.disabled = auditMore.disabled = true;
+  auditStatus.textContent = 'Lecture de l’historique…';
+  try {
+    const page = await api('/audit?' + query, { signal });
+    if (signal.aborted) return;
+    list.insertAdjacentHTML('beforeend', page.entries.map(e => '<div class="row"><strong>' +
+      html(auditActions[e.action] ?? e.action) + '</strong><span>' +
+      html([e.migrationName || e.step, e.actor].filter(Boolean).join(' · ')) + '</span><time datetime="' +
+      html(e.at) + '">' + html(date(e.at)) + '</time></div>').join(''));
+    auditBefore = page.nextBefore ?? 0;
+    auditMore.hidden = !auditBefore;
+    auditStatus.textContent = list.children.length ? list.children.length + ' modifications affichées' : 'Aucune modification enregistrée.';
+  } catch (failure) {
+    if (!signal.aborted) auditStatus.textContent = failure.message;
+  } finally {
+    if (!signal.aborted) auditRefresh.disabled = auditMore.disabled = false;
+  }
+}
+
+auditPanel.addEventListener('toggle', () => {
+  if (auditPanel.open) loadAudit();
+  else auditLookup?.abort();
+});
+$('audit-action').addEventListener('change', () => loadAudit());
+$('journal-migration').addEventListener('change', () => { if (auditPanel.open) loadAudit(); });
+auditRefresh.addEventListener('click', () => loadAudit());
+auditMore.addEventListener('click', () => loadAudit(true));
 
 function migrationCommands(m, active) {
   const locked = Boolean(active || m.productionOnTarget || m.sourceFenced);
@@ -1230,6 +1281,7 @@ $('journal-reset').addEventListener('click', () => {
   for (const id of ['journal-filter', 'journal-state', 'journal-kind', 'journal-migration']) $(id).value = '';
   journalLimit = journalPageSize;
   renderJournal();
+  if (auditPanel.open) loadAudit();
   $('journal-filter').focus();
 });
 $('list').addEventListener('click', event => {
@@ -1293,6 +1345,7 @@ $('workspace').addEventListener('click', async event => {
     journalLimit = journalPageSize;
     window.location.hash = '#journal';
     renderJournal();
+    if (auditPanel.open) loadAudit();
     return;
   }
   if (action === 'edit') {

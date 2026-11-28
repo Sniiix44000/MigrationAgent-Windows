@@ -75,6 +75,25 @@
       </div>
       <div id="history"></div>
       <div class="journal-footer"><button id="journal-more" type="button" hidden>Afficher 30 opérations de plus</button></div>
+      <details id="audit-panel" class="journal-settings">
+        <summary>Historique des modifications</summary>
+        <div class="table-controls">
+          <label for="audit-action" class="sr-only">Type de modification</label>
+          <select id="audit-action">
+            <option value="">Toutes les modifications</option>
+            <option value="migration_created">Créations de migration</option>
+            <option value="migration_updated">Paramètres des migrations</option>
+            <option value="agent_enrolled">Enrôlements</option>
+            <option value="agent_revoked">Retraits d’enrôlement</option>
+            <option value="windows_profile_created">Créations de profil Windows</option>
+            <option value="windows_profile_default_changed">Changements de profil par défaut</option>
+          </select>
+          <button id="audit-refresh" type="button">Actualiser l’historique</button>
+          <span id="audit-status" class="table-count" role="status"></span>
+        </div>
+        <div id="audit-entries"></div>
+        <div class="journal-footer"><button id="audit-more" type="button" hidden>Afficher les modifications précédentes</button></div>
+      </details>
     </section>
     <section id="deployments-view" class="journal" aria-labelledby="page-title" hidden>
       <div class="section-head batch-header">
