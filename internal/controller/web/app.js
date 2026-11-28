@@ -1337,12 +1337,17 @@ $('connection-form').addEventListener('submit', async event => {
   event.preventDefault();
   const form = event.currentTarget;
   const save = form.querySelector('button[type="submit"]');
-  save.disabled = true;
+  const close = form.querySelector('[data-close]');
+  if (save.disabled) return;
+  save.disabled = close.disabled = true;
   $('connection-error').hidden = true;
   try {
     const { name, endpoint, username, password } = Object.fromEntries(new FormData(form));
     const platform = form.elements.platform.value;
     const credentials = model.windowsProfiles && (username || password) ? { username, password } : undefined;
+    if (credentials && (!username.trim() || !password)) {
+      throw new Error('Renseignez les deux champs de la section Accès API.');
+    }
     if (platform === 'proxmox' && credentials && !/^[^\s@!=]+@[^\s@!=]+![^\s@!=]+$/.test(username.trim())) {
       throw new Error('Renseignez un identifiant de jeton au format utilisateur@domaine!jeton.');
     }
@@ -1360,8 +1365,11 @@ $('connection-form').addEventListener('submit', async event => {
     $('connection-error').textContent = failure.message;
     $('connection-error').hidden = false;
   } finally {
-    save.disabled = false;
+    save.disabled = close.disabled = false;
   }
+});
+$('connection-dialog').addEventListener('cancel', event => {
+  if ($('connection-form').querySelector('[data-close]').disabled) event.preventDefault();
 });
 $('connection-dialog').addEventListener('close', () => $('connection-form').reset());
 showPage();
