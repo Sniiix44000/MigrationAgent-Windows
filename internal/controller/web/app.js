@@ -143,11 +143,15 @@ async function showConnectionInventory(connection) {
   const dialog = $('inventory-dialog');
   const status = $('inventory-status');
   const list = $('inventory-list');
+  const filter = $('inventory-filter');
   const request = new AbortController();
   const abort = () => request.abort();
   dialog.addEventListener('close', abort, { once: true });
   $('inventory-title').textContent = 'Inventaire des VM · ' + connection.name;
   status.textContent = 'Lecture de l’inventaire…';
+  $('inventory-filter-field').hidden = true;
+  filter.value = '';
+  filter.oninput = null;
   list.replaceChildren();
   dialog.showModal();
   try {
@@ -169,6 +173,17 @@ async function showConnectionInventory(connection) {
         migrationDialog(undefined, { platform: connection.platform, name: vm.name });
       });
     }
+    $('inventory-filter-field').hidden = machines.length === 0;
+    filter.oninput = () => {
+      const query = searchText(filter.value.trim());
+      let visible = 0;
+      Array.from(list.children).forEach((row, index) => {
+        const vm = machines[index];
+        row.hidden = ![vm.name, vm.id, vm.node].some(value => value && searchText(value).includes(query));
+        if (!row.hidden) visible++;
+      });
+      status.textContent = visible ? visible + ' VM visibles' : 'Aucune VM ne correspond à cette recherche.';
+    };
   } catch (failure) {
     if (dialog.open && !request.signal.aborted) status.textContent = failure.message;
   }
