@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestProxmoxTargetReservation(t *testing.T) {
@@ -70,5 +71,30 @@ func TestInspectProxmoxTarget(t *testing.T) {
 				t.Fatalf("storage not inspected: %+v", report.Storage)
 			}
 		})
+	}
+}
+
+func TestLinkedTargetBlocksPrecopyBeforeAdapter(t *testing.T) {
+	store := new(MemoryStore)
+	runner := new(recordingRunner)
+	e := NewEngine(store, runner, false)
+	if err := store.Update(t.Context(), func(s *state) error {
+		m := &Migration{ID: "migration", ProxmoxTarget: &ProxmoxTarget{ConnectionID: "missing", Node: "pve01", VMID: 127}}
+		s.Migrations[m.ID] = m
+		e.start(s, m, "precopy", "key", "test", time.Now())
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	runQueued(t, e)
+	if err := store.View(t.Context(), func(s *state) error {
+		for _, job := range s.Jobs {
+			if job.State != "failed" || job.FailureCode != "PROXMOX_TARGET_CHECK_FAILED" {
+				t.Fatalf("job was not stopped at preflight: %+v", job)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 }

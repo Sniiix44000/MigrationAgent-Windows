@@ -312,7 +312,9 @@ func (e *Engine) work(ctx context.Context) (bool, error) {
 	phaseCtx, cancel := context.WithTimeout(ctx, 2*time.Hour)
 	var metrics Metrics
 	var runErr error
-	if op.Phase == "verify_enrollment" && e.agentOrigin != "" {
+	if runErr = e.checkLinkedTarget(phaseCtx, op); runErr != nil {
+		// Stop before invoking the site adapter when the selected target cannot be verified.
+	} else if op.Phase == "verify_enrollment" && e.agentOrigin != "" {
 		metrics, runErr = e.waitForEnrollment(phaseCtx, op.Migration.ID)
 	} else if op.Phase == "inventory" && e.agentOrigin != "" && op.Migration.AgentReady && op.Migration.Inventory != nil {
 		metrics.Inventory = op.Migration.Inventory
@@ -374,6 +376,10 @@ func (e *Engine) work(ctx context.Context) (bool, error) {
 }
 
 func phaseFailure(err error) (code, reason string) {
+	var targetFailure targetCheckFailure
+	if errors.As(err, &targetFailure) {
+		return "PROXMOX_TARGET_CHECK_FAILED", targetFailure.Error()
+	}
 	var failure hookFailure
 	if errors.As(err, &failure) && failure.Error() != "" {
 		return strings.ToUpper(string(failure)), failure.Error()

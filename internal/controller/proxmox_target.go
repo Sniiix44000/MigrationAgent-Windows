@@ -5,8 +5,27 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 )
+
+type targetCheckFailure struct{ reason string }
+
+func (failure targetCheckFailure) Error() string { return failure.reason }
+
+func (e *Engine) checkLinkedTarget(ctx context.Context, op Operation) error {
+	if e.simulation || op.Migration.ProxmoxTarget == nil || (op.Phase != "preflight" && op.Phase != "check_cutover") {
+		return nil
+	}
+	report, err := e.inspectTarget(ctx, op.Migration)
+	if err != nil {
+		return targetCheckFailure{"Impossible de vérifier la cible Proxmox. Vérifiez la connexion et les droits du jeton."}
+	}
+	if len(report.Issues) > 0 {
+		return targetCheckFailure{strings.Join(report.Issues, " ")}
+	}
+	return nil
+}
 
 type proxmoxTargetReport struct {
 	ObservedAt time.Time       `json:"observedAt"`
