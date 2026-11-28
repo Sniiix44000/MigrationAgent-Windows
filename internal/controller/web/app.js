@@ -340,11 +340,21 @@ function render() {
 }
 
 function renderJournal() {
-  const labelFor = id => model.migrations.find(m => m.id === id)?.name ?? id;
+  const migrationNames = new Map(model.migrations.map(m => [m.id, m.name]));
+  const labelFor = id => migrationNames.get(id) ?? id;
+  const migrationFilter = $('journal-migration');
+  const migrationID = migrationFilter.value;
+  const options = '<option value="">Toutes les migrations</option>' + model.migrations.map(m =>
+    '<option value="' + html(m.id) + '">' + html(m.name) + '</option>').join('');
+  if (migrationFilter.innerHTML !== options) {
+    migrationFilter.innerHTML = options;
+    if (migrationNames.has(migrationID)) migrationFilter.value = migrationID;
+  }
+  const migration = migrationFilter.value;
   const query = searchText($('journal-filter').value.trim());
   const state = $('journal-state').value;
   const kind = $('journal-kind').value;
-  const matches = model.jobs.filter(j => (!kind || j.kind === kind) && (!state || j.state === state) &&
+  const matches = model.jobs.filter(j => (!migration || j.migrationId === migration) && (!kind || j.kind === kind) && (!state || j.state === state) &&
     [j.id, labelFor(j.migrationId), jobs[j.kind], j.failureCode, ...j.events.map(e => e.code)]
       .some(value => value && searchText(value).includes(query)));
   const opened = new Set([...$('history').querySelectorAll('details[open]')].map(element => element.dataset.job));
@@ -359,11 +369,11 @@ function renderJournal() {
         (e.code ? ' · <code>' + html(e.code) + '</code> · ' + html(e.message) : '') + '</li>').join('') +
       '</ol><a href="/v1/jobs/' + encodeURIComponent(j.id) + '/log">Télécharger le journal</a></div></details>';
   }).join('');
-  const settingHistory = query || state || kind ? '' : [...(model.audit ?? [])].reverse().map(e => '<div class="row"><strong>' +
+  const settingHistory = query || state || kind || migration ? '' : [...(model.audit ?? [])].reverse().map(e => '<div class="row"><strong>' +
     html(({ migration_created: 'Migration créée', migration_updated: 'Paramètres modifiés',
       agent_enrolled: 'Agent enrôlé', agent_revoked: 'Enrôlement retiré' })[e.action] ?? e.action) + '</strong><span>' +
     html(labelFor(e.step)) + ' · ' + html(e.actor) + '</span><time datetime="' + html(e.at) + '">' + html(date(e.at)) + '</time></div>').join('');
-  const empty = query || state || kind ? 'Aucune opération ne correspond aux filtres.' : 'Aucune opération enregistrée.';
+  const empty = query || state || kind || migration ? 'Aucune opération ne correspond aux filtres.' : 'Aucune opération enregistrée.';
   const markup = (operationHistory || '<p class="empty">' + empty + '</p>') +
     (settingHistory ? '<section class="journal-settings"><h2>Modifications des migrations et des agents</h2>' + settingHistory + '</section>' : '');
   if (markup !== latestHistory) {
@@ -388,6 +398,7 @@ function migrationCommands(m, active) {
   const actions = [
     allowed('replicate') && button('Lancer la précopie', 'precopy', prepared ? '' : 'primary', locked || incompatible),
     allowed('replicate') && button('Répéter', 'rehearsal', prepared && !rehearsed ? 'primary' : '', locked || incompatible || !prepared),
+    button('Voir le journal', 'journal'),
     allowed('cutover') && button('Basculer la VM', 'cutover', 'danger', locked || incompatible || !prepared || !rehearsed),
     allowed('cutover') && m.sourceFenced && !m.productionOnTarget && button('Retour à la source', 'rollback', 'danger', Boolean(active)),
   ].filter(Boolean).join('');
@@ -1126,7 +1137,7 @@ $('migration-state').addEventListener('change', () => {
   if (model) renderMigrationList();
 });
 for (const [kind, label] of Object.entries(jobs)) $('journal-kind').add(new Option(label, kind));
-for (const [id, event] of [['journal-filter', 'input'], ['journal-state', 'change'], ['journal-kind', 'change']]) {
+for (const [id, event] of [['journal-filter', 'input'], ['journal-state', 'change'], ['journal-kind', 'change'], ['journal-migration', 'change']]) {
   $(id).addEventListener(event, () => {
     journalLimit = journalPageSize;
     if (model) renderJournal();
@@ -1148,6 +1159,14 @@ $('workspace').addEventListener('click', async event => {
   const menu = control.closest('.command-menu');
   if (menu) menu.open = false;
   const action = control.dataset.action;
+  if (action === 'journal') {
+    for (const id of ['journal-filter', 'journal-state', 'journal-kind']) $(id).value = '';
+    $('journal-migration').value = selected;
+    journalLimit = journalPageSize;
+    window.location.hash = '#journal';
+    renderJournal();
+    return;
+  }
   if (action === 'edit') {
     migrationDialog(model.migrations.find(m => m.id === selected));
     return;
