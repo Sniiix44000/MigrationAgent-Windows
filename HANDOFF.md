@@ -12,6 +12,8 @@ Un test HTTPS automatisé confirme qu’un même client, avec la seule racine pr
 
 ## Reprendre ici
 
+
+**Suivi de création Proxmox.** Dans le même onglet, le formulaire retrouve une tâche acceptée après fermeture de sa fenêtre. Edge avec API simulée a confirmé la reprise après changement de connexion et un seul envoi de la création. Qualifier le parcours avec un jeton restreint sur le cluster de laboratoire. [Lire l’inventaire des hyperviseurs](docs/controller-web.md#lire-linventaire-des-hyperviseurs)
 **État au 22 novembre 2026.** Le contrôleur Web gère les précopies, les répétitions, les bascules et les retours avec PostgreSQL. Le raccordement VSS/HTTPS et la reprise PostgreSQL ont été vérifiés localement. Le pilotage de Proxmox par le contrôleur reste à qualifier sur le site.
 
 - **Dépôt.** Branche `codex/feuille-de-route-pilote`, dernier commit publié connu `04bfdba`. Le développement récent et ce handoff sont dans les modifications locales.
