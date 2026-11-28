@@ -452,6 +452,7 @@ function migrationCommands(m, active) {
     allowed('replicate') && button('Lancer la précopie', 'precopy', prepared ? '' : 'primary', locked || incompatible),
     allowed('replicate') && button('Répéter', 'rehearsal', prepared && !rehearsed ? 'primary' : '', locked || incompatible || !prepared),
     button('Voir le journal', 'journal'),
+    m.proxmoxTarget && (allowed('replicate') || allowed('cutover')) && button('Vérifier la cible', 'inspect-target'),
     allowed('cutover') && button('Basculer la VM', 'cutover', 'danger', locked || incompatible || !prepared || !rehearsed),
     allowed('cutover') && m.sourceFenced && !m.productionOnTarget && button('Retour à la source', 'rollback', 'danger', Boolean(active)),
   ].filter(Boolean).join('');
@@ -1237,12 +1238,55 @@ $('list').addEventListener('click', event => {
   selected = row.dataset.row;
   render();
 });
+
+const targetReportDialog = $('target-report-dialog');
+const targetReportStatus = $('target-report-status');
+const targetReportData = $('target-report-data');
+const targetReportRefresh = $('target-report-refresh');
+let targetReportLookup;
+let inspectedMigration;
+
+async function loadTargetReport() {
+  targetReportLookup?.abort();
+  targetReportLookup = new AbortController();
+  const { signal } = targetReportLookup;
+  targetReportRefresh.disabled = true;
+  targetReportStatus.textContent = 'Lecture de la cible enregistrée…';
+  targetReportData.replaceChildren();
+  try {
+    const report = await api('/migrations/' + encodeURIComponent(inspectedMigration) + '/target', { signal });
+    if (signal.aborted || !targetReportDialog.open) return;
+    targetReportStatus.textContent = report.issues.length ? 'Points à vérifier' : 'VM arrêtée et stockage visible.';
+    const vm = report.vm;
+    targetReportData.innerHTML = '<div class="metrics">' +
+      (vm ? metric('VM', vm.name || vm.id) + metric('Nœud actuel', vm.node) + metric('État', vmStates[vm.status] ?? vm.status) : '') +
+      (report.storage ? metric('Stockage', report.storage.id) + metric('Espace libre', bytes(report.storage.freeBytes)) : '') +
+      metric('Heure du relevé', date(report.observedAt)) + '</div>' +
+      (report.issues.length ? '<ul>' + report.issues.map(issue => '<li>' + html(issue) + '</li>').join('') + '</ul>' : '');
+  } catch (failure) {
+    if (!signal.aborted && targetReportDialog.open) targetReportStatus.textContent = failure.message;
+  } finally {
+    if (!signal.aborted) targetReportRefresh.disabled = false;
+  }
+}
+
+targetReportRefresh.addEventListener('click', loadTargetReport);
+targetReportDialog.addEventListener('close', () => {
+  if (!targetReportDialog.open) targetReportLookup?.abort();
+});
+
 $('workspace').addEventListener('click', async event => {
   const control = event.target.closest('[data-action]');
   if (!control || control.disabled || pending) return;
   const menu = control.closest('.command-menu');
   if (menu) menu.open = false;
   const action = control.dataset.action;
+  if (action === 'inspect-target') {
+    inspectedMigration = selected;
+    targetReportDialog.showModal();
+    loadTargetReport();
+    return;
+  }
   if (action === 'journal') {
     for (const id of ['journal-filter', 'journal-state', 'journal-kind']) $(id).value = '';
     $('journal-migration').value = selected;

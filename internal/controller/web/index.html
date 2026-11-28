@@ -94,6 +94,15 @@
       <div id="connections-list"></div>
     </section>
   </main>
+  <dialog id="target-report-dialog" aria-labelledby="target-report-title">
+    <div class="section-head">
+      <h2 id="target-report-title">Contrôle de la cible Proxmox</h2>
+      <button type="button" class="close" data-close="target-report-dialog" aria-label="Fermer">×</button>
+    </div>
+    <p id="target-report-status" role="status"></p>
+    <div id="target-report-data"></div>
+    <button id="target-report-refresh" type="button">Vérifier de nouveau</button>
+  </dialog>
   <dialog id="migration-dialog">
     <form id="migration-form">
       <div class="section-head"><h2 id="migration-dialog-title">Nouvelle migration</h2><button type="button" class="close" data-close="migration-dialog" aria-label="Fermer">×</button></div>
