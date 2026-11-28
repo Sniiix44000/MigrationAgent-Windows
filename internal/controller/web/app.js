@@ -23,6 +23,8 @@ const journalPageSize = 30;
 let journalLimit = journalPageSize;
 let editing = '';
 let deploymentRetry = null;
+let deploymentMigration = '';
+let loadingDeploymentProfiles = false;
 const batchRefusals = new Map();
 let windowsProfiles = { profiles: [], defaultProfileId: '' };
 
@@ -1037,6 +1039,7 @@ $('deploy-form').addEventListener('submit', event => {
   const form = event.currentTarget;
   const credentials = Object.fromEntries(new FormData(form));
   const retry = deploymentRetry;
+  const migrationID = deploymentMigration;
   const profile = selectedProfile('deploy');
   if (!profile && (!credentials.username.trim() || !credentials.password)) {
     $('deploy-error').textContent = 'Renseignez le compte Windows et son mot de passe.';
@@ -1047,7 +1050,7 @@ $('deploy-form').addEventListener('submit', event => {
   $('deploy-dialog').close();
   submit(() => retry ? post('/jobs/' + encodeURIComponent(retry.id) + '/decision', {
     action: 'retry', step: retry.step, credentials
-  }) : start('deploy', profile ? undefined : credentials, selected, profile || undefined));
+  }) : start('deploy', profile ? undefined : credentials, migrationID, profile || undefined));
 });
 $('deploy-dialog').addEventListener('close', () => {
   $('deploy-form').reset();
@@ -1225,11 +1228,19 @@ $('workspace').addEventListener('click', async event => {
     return;
   }
   if (action === 'deploy' && !model.simulation) {
+    if (loadingDeploymentProfiles) return;
+    const migration = model.migrations.find(m => m.id === selected);
+    if (!migration) return;
+    loadingDeploymentProfiles = true;
     try { await loadWindowsProfiles(); }
     catch (failure) { error(failure.message); return; }
+    finally { loadingDeploymentProfiles = false; }
+    if (selected !== migration.id || $('workspace').hidden || document.querySelector('dialog[open]')) return;
+    deploymentMigration = migration.id;
     deploymentRetry = null;
     profileChoices('deploy', model.windowsProfiles);
     $('deploy-dialog-title').textContent = 'Déployer l’agent';
+    $('deploy-source').textContent = migration.name + ' · ' + migration.source;
     $('deploy-submit').textContent = 'Démarrer le déploiement';
     $('deploy-dialog').showModal();
     return;
@@ -1268,6 +1279,8 @@ $('workspace').addEventListener('click', async event => {
     deploymentRetry = { id: job.id, step: phase.key };
     profileChoices('deploy', false);
     $('deploy-dialog-title').textContent = 'Reprendre le déploiement';
+    const migration = model.migrations.find(m => m.id === job.migrationId);
+    $('deploy-source').textContent = migration ? migration.name + ' · ' + migration.source : job.migrationId;
     $('deploy-submit').textContent = 'Confirmer et reprendre';
     $('deploy-dialog').showModal();
     return;
