@@ -55,6 +55,31 @@ class DiskHookTest(unittest.TestCase):
             device.assert_not_called()
             run.assert_not_called()
 
+    def test_linked_target_requires_the_configured_vm_and_local_node(self):
+        target = self.config["targets"]["target"]
+        target["connectionId"] = "lab"
+        self.operation["phase"] = "preflight"
+        linked = {"connectionId": "lab", "node": "pve01", "vmId": 127}
+        self.operation["migration"]["proxmoxTarget"] = linked
+        with patch.object(Path, "resolve", return_value=Path("/etc/pve/nodes/pve01")), patch.object(
+            hook, "vm_action", return_value={}
+        ) as action:
+            self.assertEqual(hook.execute(self.config, self.operation), {})
+            action.assert_called_once()
+            action.reset_mock()
+            for field, value in [("connectionId", "other"), ("node", "pve02"), ("vmId", 128)]:
+                with self.subTest(field=field):
+                    self.operation["migration"]["proxmoxTarget"] = dict(linked, **{field: value})
+                    with self.assertRaises(hook.HookFailure) as failure:
+                        hook.execute(self.config, self.operation)
+                    self.assertEqual(failure.exception.code, "target_binding")
+            self.operation["migration"]["proxmoxTarget"] = linked
+            del target["connectionId"]
+            with self.assertRaises(hook.HookFailure) as failure:
+                hook.execute(self.config, self.operation)
+            self.assertEqual(failure.exception.code, "target_binding")
+            action.assert_not_called()
+
     def test_read_only_check_rejects_an_incomplete_target(self):
         self.operation.update(phase="verify", metrics={"sha256": self.sha})
         with patch.object(hook, "target_device", return_value="/dev/test"), patch.object(

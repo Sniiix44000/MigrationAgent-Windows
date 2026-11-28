@@ -729,6 +729,8 @@ const targetConnection = $('migration-target-connection');
 const targetVM = $('migration-target-vm');
 const targetRefresh = $('migration-target-refresh');
 const targetStatus = $('migration-target-status');
+const targetNetwork = $('migration-target-network');
+let networkLookup;
 const createTarget = $('migration-target-create');
 const createVMDialog = $('proxmox-create-dialog');
 const createVMForm = $('proxmox-create-form');
@@ -738,7 +740,10 @@ const createVMClose = createVMForm.querySelector('[data-close]');
 const createVMFields = $('proxmox-create-fields');
 const createVMCheck = $('proxmox-create-check');
 const createVMNode = createVMForm.elements.node;
+const createVMBridge = createVMForm.elements.bridge;
+const createVMBridgeStatus = $('proxmox-create-bridge-status');
 let creationNodes;
+let creationBridges;
 let creationStatusLookup;
 const pendingCreations = new Map();
 const targetStorage = $('migration-target-storage');
@@ -766,11 +771,34 @@ function showLinkedTarget(target) {
 }
 
 function clearPickedTarget() {
+  resetTargetNetwork();
   if (targetFromPicker && migrationForm.elements.target.value === targetFromPicker) {
     migrationForm.elements.target.value = '';
   }
   targetFromPicker = '';
   showLinkedTarget(null);
+}
+
+function resetTargetNetwork() {
+  networkLookup?.abort();
+  targetNetwork.replaceChildren();
+}
+
+async function loadTargetNetwork() {
+  resetTargetNetwork();
+  const target = selectedProxmoxTarget();
+  if (!target) return;
+  networkLookup = new AbortController();
+  const { signal } = networkLookup;
+  const path = '/connections/' + encodeURIComponent(target.connectionId) +
+    '/nodes/' + encodeURIComponent(target.node) + '/vms/' + target.vmId + '/network';
+  targetNetwork.textContent = 'Lecture du réseau configuré…';
+  try {
+    const network = await api(path, { signal });
+    if (!signal.aborted) targetNetwork.innerHTML = '<h3>Réseau configuré</h3>' + targetNetworkMarkup(network);
+  } catch (failure) {
+    if (!signal.aborted) targetNetwork.textContent = 'Réseau configuré indisponible. ' + failure.message;
+  }
 }
 
 function resetStorageLookup() {
@@ -834,6 +862,7 @@ migrationForm.elements.target.addEventListener('input', () => {
   targetVM.value = '';
   showLinkedTarget(null);
   resetStorageLookup();
+  resetTargetNetwork();
 });
 
 targetPicker.addEventListener('toggle', async () => {
@@ -901,6 +930,7 @@ async function loadTargetVMs(id, signal) {
       targetStatus.textContent = 'La VM sélectionnée ne figure plus dans l’inventaire. Choisissez une autre cible.';
     } else {
       targetStatus.textContent = machines.length ? '' : 'Aucune VM visible avec ces droits.';
+      if (targetVM.value) loadTargetNetwork();
     }
     targetVM.disabled = machines.length === 0;
   } catch (failure) {
@@ -917,8 +947,40 @@ targetVM.addEventListener('change', () => {
   targetFromPicker = migrationForm.elements.target.value = targetVM.value;
   showLinkedTarget(selectedProxmoxTarget());
   loadTargetStorages(targetConnection.value, targetVM.selectedOptions[0].dataset.node);
+  loadTargetNetwork();
   targetStatus.textContent = 'Vérifiez que ce libellé correspond à la clé de cible dans la configuration de l’adaptateur.';
 });
+
+function resetCreationBridges() {
+  creationBridges?.abort();
+  createVMBridge.replaceChildren(new Option('Sans carte réseau', ''));
+  createVMBridge.disabled = true;
+  createVMBridgeStatus.textContent = '';
+}
+
+async function loadCreationBridges() {
+  resetCreationBridges();
+  const node = createVMNode.value;
+  if (!node) return;
+  creationBridges = new AbortController();
+  const { signal } = creationBridges;
+  createVMBridgeStatus.textContent = 'Lecture des ponts réseau…';
+  try {
+    const path = '/connections/' + encodeURIComponent(targetConnection.value) +
+      '/nodes/' + encodeURIComponent(node) + '/bridges';
+    const bridges = await api(path, { signal });
+    if (signal.aborted || !createVMDialog.open) return;
+    for (const bridge of bridges) createVMBridge.add(new Option(bridge, bridge));
+    createVMBridge.disabled = !bridges.length;
+    createVMBridgeStatus.textContent = bridges.length ? '' : 'Aucun pont actif visible sur ce nœud.';
+  } catch (failure) {
+    if (!signal.aborted && createVMDialog.open) {
+      createVMBridgeStatus.textContent = 'Liste des ponts indisponible. ' + failure.message;
+    }
+  }
+}
+
+createVMNode.addEventListener('change', loadCreationBridges);
 
 createTarget.addEventListener('click', async () => {
   creationNodes?.abort();
@@ -927,6 +989,7 @@ createTarget.addEventListener('click', async () => {
   const pendingCreation = pendingCreations.get(id);
   const preferredNode = targetVM.selectedOptions[0]?.dataset.node;
   createVMForm.reset();
+  resetCreationBridges();
   createVMFields.disabled = createVMSubmit.disabled = true;
   createVMFields.hidden = createVMSubmit.hidden = Boolean(pendingCreation);
   createVMCheck.hidden = !pendingCreation;
@@ -947,6 +1010,7 @@ createTarget.addEventListener('click', async () => {
     else if (nodes.includes(preferredNode)) createVMNode.value = preferredNode;
     createVMFields.disabled = createVMSubmit.disabled = nodes.length === 0;
     createVMStatus.textContent = nodes.length ? '' : 'Aucun nœud Proxmox en ligne sur cette connexion.';
+    loadCreationBridges();
   } catch (failure) {
     if (!signal.aborted && createVMDialog.open) createVMStatus.textContent = failure.message;
   }
@@ -958,6 +1022,7 @@ createVMDialog.addEventListener('cancel', event => {
 createVMDialog.addEventListener('close', () => {
   if (!createVMDialog.open) {
     creationNodes?.abort();
+    resetCreationBridges();
     creationStatusLookup?.abort();
   }
 });
@@ -1044,6 +1109,7 @@ migrationModal.addEventListener('close', () => {
   if (!migrationModal.open) {
     targetLookup?.abort();
     resetStorageLookup();
+    resetTargetNetwork();
   }
 });
 
@@ -1304,6 +1370,16 @@ const targetReportRefresh = $('target-report-refresh');
 let targetReportLookup;
 let inspectedMigration;
 
+function targetNetworkMarkup(network) {
+  if (!network.length) return '<p>Aucune interface réseau configurée.</p>';
+  return '<ul>' + network.map(nic =>
+    '<li><strong>' + html(nic.id) + '</strong> · ' +
+    html(nic.bridge || 'Sans pont configuré') +
+    (nic.vlan ? ' · VLAN ' + html(nic.vlan) : '') +
+    ' · ' + (nic.linkDown ? 'Lien désactivé' : 'Lien activé') + '</li>'
+  ).join('') + '</ul>';
+}
+
 async function loadTargetReport() {
   targetReportLookup?.abort();
   targetReportLookup = new AbortController();
@@ -1314,13 +1390,17 @@ async function loadTargetReport() {
   try {
     const report = await api('/migrations/' + encodeURIComponent(inspectedMigration) + '/target', { signal });
     if (signal.aborted || !targetReportDialog.open) return;
-    targetReportStatus.textContent = report.issues.length ? 'Points à vérifier' : 'VM arrêtée et stockage visible.';
+    targetReportStatus.textContent = report.issues.length || report.networkIssue ? 'Points à vérifier' : 'VM arrêtée et stockage visible.';
     const vm = report.vm;
+    const networkReport = report.networkIssue ? '<p>' + html(report.networkIssue) + '</p>' :
+      report.network ? targetNetworkMarkup(report.network) : '';
     targetReportData.innerHTML = '<div class="metrics">' +
       (vm ? metric('VM', vm.name || vm.id) + metric('Nœud actuel', vm.node) + metric('État', vmStates[vm.status] ?? vm.status) : '') +
+      (report.connectionId ? metric('Identifiant de connexion', report.connectionId) : '') +
       (report.storage ? metric('Stockage', report.storage.id) + metric('Espace libre', bytes(report.storage.freeBytes)) : '') +
       metric('Heure du relevé', date(report.observedAt)) + '</div>' +
-      (report.issues.length ? '<ul>' + report.issues.map(issue => '<li>' + html(issue) + '</li>').join('') + '</ul>' : '');
+      (report.issues.length ? '<ul>' + report.issues.map(issue => '<li>' + html(issue) + '</li>').join('') + '</ul>' : '') +
+      (networkReport ? '<h3>Réseau configuré</h3>' + networkReport : '');
   } catch (failure) {
     if (!signal.aborted && targetReportDialog.open) targetReportStatus.textContent = failure.message;
   } finally {

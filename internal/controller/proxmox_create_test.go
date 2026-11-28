@@ -33,6 +33,10 @@ func TestReadProxmoxNodes(t *testing.T) {
 func TestCreateProxmoxVM(t *testing.T) {
 	const task = "UPID:pve01:00000001:00000001:00000001:qmcreate:127:operator@pve!migration:"
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/api2/json/nodes/pve01/network" && r.URL.Query().Get("type") == "any_bridge" {
+			_, _ = w.Write([]byte(`{"data":[{"iface":"vmbr0","active":1},{"iface":"vmbr1","active":false}]}`))
+			return
+		}
 		if r.Method != http.MethodPost || r.URL.Path != "/api2/json/nodes/pve01/qemu" ||
 			r.Header.Get("Authorization") != "PVEAPIToken=operator@pve!migration=secret" {
 			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
@@ -41,6 +45,10 @@ func TestCreateProxmoxVM(t *testing.T) {
 			t.Error(err)
 		}
 		expected := map[string]string{"vmid": "127", "name": "windows", "cores": "2", "memory": "4096", "start": "0", "onboot": "0"}
+		if r.PostForm.Get("vmid") == "128" {
+			expected["vmid"] = "128"
+			expected["net0"] = "virtio,bridge=vmbr0,link_down=1"
+		}
 		if len(r.PostForm) != len(expected) {
 			t.Errorf("unexpected VM configuration: %v", r.PostForm)
 		}
@@ -58,6 +66,16 @@ func TestCreateProxmoxVM(t *testing.T) {
 	got, err := createProxmoxVM(t.Context(), server.Client(), server.URL, credentials, vm)
 	if err != nil || got != task {
 		t.Fatalf("createProxmoxVM = %q, %v", got, err)
+	}
+	vm.ID, vm.Bridge = 128, "vmbr0"
+	if got, err := createProxmoxVM(t.Context(), server.Client(), server.URL, credentials, vm); err != nil || got != task {
+		t.Fatalf("createProxmoxVM with bridge = %q, %v", got, err)
+	}
+	for _, bridge := range []string{"vmbr1", "vmbr0,link_down=0"} {
+		vm.Bridge = bridge
+		if _, err := createProxmoxVM(t.Context(), server.Client(), server.URL, credentials, vm); err == nil {
+			t.Fatalf("invalid or inactive bridge accepted: %s", bridge)
+		}
 	}
 	vm.Node = "../pve01"
 	if _, err := createProxmoxVM(t.Context(), server.Client(), server.URL, credentials, vm); err == nil {

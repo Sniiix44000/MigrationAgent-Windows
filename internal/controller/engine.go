@@ -47,6 +47,7 @@ type hookFailure string
 var hookFailures = map[hookFailure]string{
 	"target_not_stopped":  "la VM cible doit être arrêtée avant cette étape",
 	"disk_binding":        "le disque Proxmox ne correspond plus à la cible configurée",
+	"target_binding":      "la cible de l’adaptateur ne correspond pas à la connexion, au nœud ou au VMID de la migration. Vérifiez la clé de cible et la configuration de l’adaptateur",
 	"network_isolation":   "la configuration de la VM ne garantit pas son isolement",
 	"target_agent":        "l’agent d’écriture sur Proxmox est absent ou inexécutable",
 	"target_staging":      "le répertoire de préparation Proxmox est indisponible",

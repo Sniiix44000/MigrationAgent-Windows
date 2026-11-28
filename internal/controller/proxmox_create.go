@@ -17,9 +17,11 @@ type proxmoxVMInput struct {
 	Name   string `json:"name"`
 	Cores  int    `json:"cores"`
 	Memory int    `json:"memory"`
+	Bridge string `json:"bridge,omitempty"`
 }
 
 var proxmoxName = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$`)
+var proxmoxBridgeName = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_.-]{0,14}$`)
 
 func proxmoxTokenAuth(credentials Credentials) func(*http.Request) {
 	return func(req *http.Request) {
@@ -86,6 +88,34 @@ func readProxmoxStorages(ctx context.Context, client *http.Client, endpoint stri
 	return items, nil
 }
 
+func readProxmoxBridges(ctx context.Context, client *http.Client, endpoint string, credentials Credentials, node string) ([]string, error) {
+	if !proxmoxName.MatchString(node) {
+		return nil, problem{"nœud Proxmox invalide"}
+	}
+	var response struct {
+		Data []struct {
+			Name   string          `json:"iface"`
+			Active json.RawMessage `json:"active"`
+		} `json:"data"`
+	}
+	status, err := hypervisorRequest(ctx, client, http.MethodGet,
+		endpoint+"/api2/json/nodes/"+node+"/network?type=any_bridge", proxmoxTokenAuth(credentials), &response)
+	if err := hypervisorResponse(status, err); err != nil {
+		return nil, err
+	}
+	if response.Data == nil {
+		return nil, problem{"liste des ponts absente de la réponse Proxmox"}
+	}
+	bridges := make([]string, 0, len(response.Data))
+	for _, bridge := range response.Data {
+		if proxmoxBridgeName.MatchString(bridge.Name) && (string(bridge.Active) == "1" || string(bridge.Active) == "true") {
+			bridges = append(bridges, bridge.Name)
+		}
+	}
+	slices.Sort(bridges)
+	return slices.Compact(bridges), nil
+}
+
 func createProxmoxVM(ctx context.Context, client *http.Client, endpoint string, credentials Credentials, vm proxmoxVMInput) (string, error) {
 	if !proxmoxName.MatchString(vm.Node) || !proxmoxName.MatchString(vm.Name) ||
 		vm.ID < 100 || vm.ID > 999999999 || vm.Cores < 1 || vm.Cores > 128 ||
@@ -95,6 +125,19 @@ func createProxmoxVM(ctx context.Context, client *http.Client, endpoint string, 
 	values := url.Values{
 		"vmid": {strconv.Itoa(vm.ID)}, "name": {vm.Name}, "cores": {strconv.Itoa(vm.Cores)},
 		"memory": {strconv.Itoa(vm.Memory)}, "start": {"0"}, "onboot": {"0"},
+	}
+	if vm.Bridge != "" {
+		if !proxmoxBridgeName.MatchString(vm.Bridge) {
+			return "", problem{"nom du pont Proxmox invalide"}
+		}
+		bridges, err := readProxmoxBridges(ctx, client, endpoint, credentials, vm.Node)
+		if err != nil {
+			return "", err
+		}
+		if !slices.Contains(bridges, vm.Bridge) {
+			return "", problem{"le pont sélectionné n’est plus actif ou visible sur ce nœud"}
+		}
+		values.Set("net0", "virtio,bridge="+vm.Bridge+",link_down=1")
 	}
 	var response struct {
 		Data string `json:"data"`
@@ -177,6 +220,39 @@ func (e *Engine) registerProxmoxCreation(mux *http.ServeMux, adminOnly func(http
 		}
 		w.Header().Set("Cache-Control", "no-store")
 		respond(w, http.StatusOK, items)
+	}))
+	mux.HandleFunc("GET /v1/connections/{id}/nodes/{node}/vms/{vmid}/network", adminOnly(func(w http.ResponseWriter, r *http.Request) {
+		target := ProxmoxTarget{Node: r.PathValue("node")}
+		var err error
+		target.VMID, err = strconv.Atoi(r.PathValue("vmid"))
+		if err != nil || !proxmoxName.MatchString(target.Node) || target.VMID < 100 || target.VMID > 999999999 {
+			sendError(w, problem{"référence de cible Proxmox invalide"})
+			return
+		}
+		connection, credentials, ok := access(w, r)
+		if !ok {
+			return
+		}
+		interfaces, err := readProxmoxNICs(r.Context(), hypervisorClient, connection.Endpoint, credentials, target)
+		if err != nil {
+			sendError(w, err)
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		respond(w, http.StatusOK, interfaces)
+	}))
+	mux.HandleFunc("GET /v1/connections/{id}/nodes/{node}/bridges", adminOnly(func(w http.ResponseWriter, r *http.Request) {
+		connection, credentials, ok := access(w, r)
+		if !ok {
+			return
+		}
+		bridges, err := readProxmoxBridges(r.Context(), hypervisorClient, connection.Endpoint, credentials, r.PathValue("node"))
+		if err != nil {
+			sendError(w, err)
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		respond(w, http.StatusOK, bridges)
 	}))
 	mux.HandleFunc("POST /v1/connections/{id}/vms", adminOnly(func(w http.ResponseWriter, r *http.Request) {
 		var input proxmoxVMInput

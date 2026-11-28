@@ -15,6 +15,7 @@ CONFIG = Path("/etc/migrationcontroller/proxmox-disks.json")
 QM = "/usr/sbin/qm"
 PVESM = "/usr/sbin/pvesm"
 HA_RESOURCES = Path("/etc/pve/ha/resources.cfg")
+LOCAL_NODE = Path("/etc/pve/local")
 UNEXPECTED_TARGET_SHA256_EXIT = 3
 PHASES = {
     ("precopy", "apply"): False,
@@ -260,7 +261,12 @@ def rehearsal_action(config, target, operation):
 def execute(config, operation):
     phase = (operation["kind"], operation["phase"])
     migration = operation["migration"]
-    target = config["targets"][migration["target"]]
+    linked = migration.get("proxmoxTarget")
+    target = config["targets"].get(migration["target"])
+    if linked is not None:
+        check_linked_target(linked, target)
+    if target is None:
+        raise ValueError("no configured target matches the migration")
     if target["source"] != migration["source"]:
         raise ValueError("source does not match the configured target")
     if phase in VM_PHASES:
@@ -334,6 +340,20 @@ def execute(config, operation):
     if type(written) is not int or written < 0:
         raise ValueError("invalid direct write metrics")
     return {"sha256": expected, "bytesWritten": written}
+
+
+def check_linked_target(linked, target):
+    if (target is None or not linked.get("connectionId")
+            or target.get("connectionId") != linked["connectionId"]
+            or str(target.get("vmid")) != str(linked.get("vmId"))
+            or not re.fullmatch(r"[1-9][0-9]{2,8}", str(linked.get("vmId")))):
+        raise HookFailure("target_binding", "adapter target does not match the linked VM")
+    try:
+        local_node = LOCAL_NODE.resolve(strict=True)
+    except (OSError, RuntimeError) as failure:
+        raise HookFailure("target_binding", "cannot verify the adapter's local Proxmox node") from failure
+    if local_node.parent != LOCAL_NODE.parent / "nodes" or local_node.name != linked.get("node"):
+        raise HookFailure("target_binding", "adapter runs on a different Proxmox node")
 
 
 def interrupt(signum, frame):

@@ -21,6 +21,11 @@ func TestProxmoxTargetReservation(t *testing.T) {
 			_, _ = w.Write([]byte(`{"data":[{"type":"qemu","vmid":127,"node":"pve01","status":"running"}]}`))
 		case "/api2/json/nodes/pve01/storage":
 			_, _ = w.Write([]byte(`{"data":[{"storage":"lvm","active":1}]}`))
+		case "/api2/json/nodes/pve01/qemu/127/config":
+			if r.Method != http.MethodGet || r.URL.Query().Get("current") != "1" {
+				t.Error("expected a read of the current VM configuration")
+			}
+			_, _ = w.Write([]byte(`{"data":{"net2":"virtio=00:11:22:33:44:55,bridge=vmbr1","net0":"virtio=00:11:22:33:44:56,bridge=vmbr0,tag=20,link_down=1","cores":2}}`))
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -47,12 +52,28 @@ func TestProxmoxTargetReservation(t *testing.T) {
 		t.Fatal(err)
 	}
 	body := strings.TrimSuffix(migrationBody, "}") + `,"proxmoxTarget":{"connectionId":"cluster","node":"pve01","vmId":127}}`
+	networkPath := "/v1/connections/cluster/nodes/pve01/vms/127/network"
+	request(t, h, http.MethodGet, networkPath, "", "", "replicator", 403)
+	request(t, h, http.MethodGet, strings.Replace(networkPath, "/127/", "/99/", 1), "", "", "admin", 409)
+	preview := fromJSON[[]proxmoxNIC](t, request(t, h, http.MethodGet, networkPath, "", "", "admin", 200))
+	if len(preview) != 2 || preview[0].Bridge != "vmbr0" || !preview[0].LinkDown {
+		t.Fatalf("unexpected network preview: %+v", preview)
+	}
 	request(t, h, http.MethodPost, "/v1/migrations", body, "", "replicator", 403)
 	request(t, h, http.MethodPost, "/v1/migrations", strings.Replace(body, "pve01", "pve02", 1), "", "admin", 409)
 	request(t, h, http.MethodPost, "/v1/migrations", strings.Replace(body, "lvm", "missing", 1), "", "admin", 409)
 	m := fromJSON[Migration](t, request(t, h, http.MethodPost, "/v1/migrations", body, "", "admin", 201))
 	if m.ProxmoxTarget == nil || m.ProxmoxTarget.VMID != 127 {
 		t.Fatalf("target not saved: %+v", m.ProxmoxTarget)
+	}
+	report := fromJSON[proxmoxTargetReport](t, request(t, h, http.MethodGet, "/v1/migrations/"+m.ID+"/target", "", "", "replicator", 200))
+	if report.ConnectionID != "cluster" || report.NetworkIssue != "" || report.Network == nil || len(*report.Network) != 2 {
+		t.Fatalf("network missing from target report: %+v", report)
+	}
+	nics := *report.Network
+	if nics[0] != (proxmoxNIC{ID: "net0", Bridge: "vmbr0", VLAN: "20", LinkDown: true}) ||
+		nics[1] != (proxmoxNIC{ID: "net2", Bridge: "vmbr1"}) {
+		t.Fatalf("unexpected network interfaces: %+v", nics)
 	}
 	other := strings.NewReplacer("windows", "other", "pve/127", "other-label").Replace(body)
 	request(t, h, http.MethodPost, "/v1/migrations", other, "", "admin", 409)

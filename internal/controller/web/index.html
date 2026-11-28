@@ -143,6 +143,7 @@
         <label>Connexion Proxmox<select id="migration-target-connection" disabled></select></label>
         <label>Machine virtuelle<select id="migration-target-vm" disabled></select></label>
         <button id="migration-target-refresh" type="button" disabled>Actualiser les VM</button>
+        <div id="migration-target-network" aria-live="polite"></div>
         <label>Stockages du nœud<select id="migration-target-storage" disabled></select></label>
         <button id="migration-storage-refresh" type="button" disabled>Actualiser les stockages</button>
         <p id="migration-storage-status" role="status"></p>
@@ -176,8 +177,10 @@
           <label>Cœurs<input type="number" name="cores" required min="1" max="128" value="2"></label>
           <label>Mémoire (Mio)<input type="number" name="memory" required min="512" max="1048576" value="4096"></label>
         </div>
+        <label>Pont réseau facultatif<select name="bridge" disabled aria-describedby="proxmox-create-bridge-status"></select></label>
+        <p id="proxmox-create-bridge-status" role="status"></p>
       </fieldset>
-      <p>La VM sera créée à l’arrêt, sans disque ni carte réseau.</p>
+      <p>La VM sera créée à l’arrêt et sans disque. Si vous sélectionnez un pont, la carte VirtIO sera créée avec son lien désactivé.</p>
       <p id="proxmox-create-status" role="status"></p>
       <button type="submit" class="primary">Créer la VM</button>
       <button type="button" id="proxmox-create-check" hidden>Vérifier la tâche</button>

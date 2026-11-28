@@ -132,7 +132,7 @@ func NewHandler(e *Engine, accounts map[string]Account, anonymousDemo bool) http
 			return
 		}
 		if target := m.ProxmoxTarget; target != nil {
-			report, err := e.inspectTarget(r.Context(), *m)
+			report, err := e.inspectTarget(r.Context(), *m, false)
 			if err != nil {
 				sendError(w, err)
 				return
@@ -221,7 +221,7 @@ func NewHandler(e *Engine, accounts map[string]Account, anonymousDemo bool) http
 			sendError(w, err)
 			return
 		}
-		report, err := e.inspectTarget(r.Context(), migration)
+		report, err := e.inspectTarget(r.Context(), migration, true)
 		if err != nil {
 			sendError(w, err)
 			return

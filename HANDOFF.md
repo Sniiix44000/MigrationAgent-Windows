@@ -12,6 +12,10 @@ Un test HTTPS automatisé confirme qu’un même client, avec la seule racine pr
 
 ## Reprendre ici
 
+**Association à l’adaptateur Proxmox.** Le hook disque vérifie la connexion configurée, le VMID et le nœud local avant d’accéder à une cible liée. Le contrôle Web donne l’identifiant à reporter dans la configuration. Les tests Python couvrent les écarts et le cas concordant. Renseigner `connectionId` pour les cibles liées avant la mise à jour du hook, puis vérifier au laboratoire le précontrôle concordant et le refus `TARGET_BINDING` sur une entrée de test. [Configuration de l’adaptateur](docs/controller-web.md)
+
+**Réseau de la cible Proxmox.** Le formulaire de création propose les ponts actifs visibles sur le nœud. Les tests Go vérifient la création sans carte, la carte avec lien désactivé et le rejet d’un pont inactif. Edge à 390 et 1320 px avec API simulée a vérifié le changement de nœud, le refus de lecture et l’affichage du réseau après création. Qualifier l’inventaire des ponts et la création avec le jeton du site sur le cluster de laboratoire, puis qualifier le raccordement de la cible à l’adaptateur. [Contrôleur Web](docs/controller-web.md#décisions-et-reprise)
+
 ### Reprendre la qualification de W10-REBOND
 
 **Avancement du 28 novembre 2026.** L’agent Windows expose `capture-system` pour créer une base GPT à chaud ou un delta de la partition Windows à partir d’une base RAW vérifiée. La commande exige une sortie sur un autre disque local, contrôle les deux GPT et exige que le cliché VSS expose une partition NTFS complète avec un secteur d’amorçage de secours identique au secteur principal. Elle libère le cliché avant de publier le résultat. Un changement de GPT ou de partition d’amorçage ou de récupération impose une nouvelle base. Les tests Go et `go vet` passent. Le [paquet Windows 0.0.2](bin/windows-system-capture-0.0.2/MigrationAgent-Setup.exe) est construit et prêt pour la qualification sur la VM 106. [Commandes de capture et de vérification](docs/system-disk.md#capture-à-chaud-depuis-windows)

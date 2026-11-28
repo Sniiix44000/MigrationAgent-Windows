@@ -122,6 +122,7 @@ Le script [proxmox-disk-hook.py](../scripts/proxmox-disk-hook.py) implémente le
   "targets": {
     "proxmox-lab / VM 127": {
       "source": "windows-lab",
+      "connectionId": "identifiant-de-la-connexion-proxmox",
       "vmid": 127,
       "slot": "sata0",
       "volume": "F-SSD02:vm-127-disk-0",
@@ -140,6 +141,8 @@ Le script [proxmox-disk-hook.py](../scripts/proxmox-disk-hook.py) implémente le
   }
 }
 ```
+
+Pour une cible associée depuis l’inventaire Web, relever l’**Identifiant de connexion** dans **Vérifier la cible** et le reporter dans `connectionId`. Exécuter l’adaptateur sur le nœud associé. Avant d’accéder à la VM ou au disque, l’adaptateur compare cet identifiant, le VMID configuré et le nœud Proxmox local aux valeurs enregistrées dans la migration. En cas d’écart, le journal affiche `TARGET_BINDING`. Renseigner `connectionId` dans les entrées déjà utilisées par des migrations liées avant de mettre l’adaptateur à jour. Les cibles saisies manuellement continuent à utiliser la clé de cible et les contrôles de disque existants.
 
 La phase de transfert publie dans `staging/<jobId>/` les fichiers locaux de cette tâche et un manifeste `disk.json` contenant `jobId`, `kind` (`precopy` ou `cutover`), `reference`, `delta`, `sha256`, `baseSHA256` et `baseGenerationJobId`. Les noms `reference` et `delta` désignent des fichiers dans ce répertoire. Les deux empreintes identifient la partition reconstruite et sa base. Le répertoire est réservé au service de transfert et les fichiers publiés restent stables pendant l’application et la vérification.
 
@@ -181,6 +184,10 @@ Sur la source du labo, la partition GPT 3 fait 84 729 135 104 octets et Windows 
 Pour un périphérique VSS qui expose réellement un cluster de moins que la partition de référence, `capture -base ... -complete-ntfs-tail` accepte la géométrie validée par les deux secteurs d’amorçage et une fin de référence composée de zéros suivis d’une copie NTFS exacte. Il copie le secteur d’amorçage du cliché dans la position de secours. Ce comportement est désactivé par défaut. Activer `completeNTFSTail` dans le fichier Windows seulement si les mesures du périphérique justifient son utilisation.
 
 ## Décisions et reprise
+
+Dans **Choisir ou créer une VM Proxmox**, la section **Réseau configuré** apparaît à la sélection de la VM. **Actualiser les VM** relit aussi le réseau de la VM sélectionnée. Après l’enregistrement, ces informations restent accessibles dans **Contrôle de la cible Proxmox**. La console affiche les interfaces, leur pont, leur VLAN éventuel et l’état configuré du lien. Pour une lecture avec un jeton restreint, vérifier le droit `VM.Audit` sur la VM cible. Pour confirmer l’isolement, vérifier aussi le pont et ses raccordements dans Proxmox.
+
+Dans **Créer une VM Proxmox**, laisser **Sans carte réseau** ou choisir un pont actif visible par le jeton sur le nœud sélectionné. Le contrôleur vérifie à nouveau le pont avant d’envoyer la demande. Avec un pont, il ajoute une carte VirtIO dont le lien est désactivé. La VM reste à l’arrêt et sans disque. Vérifier le résultat de la tâche et l’état du lien dans **Réseau configuré**. [API réseau Proxmox](https://github.com/proxmox/pve-manager/blob/master/PVE/API2/Network.pm)
 
 Le **Journal des opérations** conserve le code de diagnostic et le message de chaque étape en échec ou interrompue. Une reprise réussie retire l’alerte de la tâche active et conserve ces événements dans le journal Web et son export texte. Les codes connus des adaptateurs sont traduits par le contrôleur. Le journal technique de systemd utilise les identifiants de tâche et de phase pour retrouver les entrées correspondantes.
 
