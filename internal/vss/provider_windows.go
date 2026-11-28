@@ -27,7 +27,12 @@ var shadowIDPattern = regexp.MustCompile("(?i)^\\{" + guid + "\\}$")
 var volumePattern = regexp.MustCompile("(?i)^" + regexp.QuoteMeta("\\\\?\\Volume{") + guid + regexp.QuoteMeta("}\\") + "$")
 
 type localProvider struct {
-	diagnostics io.Writer
+	diagnostics  io.Writer
+	systemVolume bool
+}
+
+func NewSystemProvider(diagnostics io.Writer) Provider {
+	return localProvider{diagnostics: diagnostics, systemVolume: true}
 }
 
 func NewLocalProvider(diagnostics io.Writer) Provider {
@@ -86,7 +91,11 @@ func (p localProvider) CreateSet(ctx context.Context, volumes []string) (Snapsho
 		return nil, err
 	}
 	// Wait for the create response even on cancellation so the snapshot ID can be reclaimed.
-	id, err := runShadow(context.WithoutCancel(ctx), "New-MigrationShadow", volumes[0])
+	command := "New-MigrationShadow"
+	if p.systemVolume {
+		command = "New-MigrationSystemShadow"
+	}
+	id, err := runShadow(context.WithoutCancel(ctx), command, volumes[0])
 	if err != nil {
 		return nil, fmt.Errorf("create VSS snapshot: %w", err)
 	}

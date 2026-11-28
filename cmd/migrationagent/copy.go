@@ -68,7 +68,7 @@ func runCopy(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	var partitionTailBytes int64
 	err := publishFile(*output, func(file *os.File) error {
 		if volume != nil && *base == "" {
-			return withSnapshot(ctx, volumePath, stderr, func(source blockreader.Reader) error {
+			return withSnapshot(ctx, vss.NewLocalProvider(stderr), volumePath, func(source blockreader.Reader) error {
 				stats.Size = source.Size()
 				return replication.Copy(ctx, file, source)
 			})
@@ -96,7 +96,7 @@ func runCopy(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			stats, err = replication.Delta(ctx, file, original, revised)
 			return err
 		default:
-			return withSnapshot(ctx, volumePath, stderr, func(source blockreader.Reader) error {
+			return withSnapshot(ctx, vss.NewLocalProvider(stderr), volumePath, func(source blockreader.Reader) error {
 				var current replication.Image = source
 				if *completeNTFSTail {
 					current, err = systemdisk.CompleteNTFSSnapshot(original, source, source.Alignment())
@@ -126,8 +126,8 @@ func runCopy(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-func withSnapshot(ctx context.Context, volume string, diagnostics io.Writer, process func(blockreader.Reader) error) (err error) {
-	set, err := vss.NewLocalProvider(diagnostics).CreateSet(ctx, []string{volume})
+func withSnapshot(ctx context.Context, provider vss.Provider, volume string, process func(blockreader.Reader) error) (err error) {
+	set, err := provider.CreateSet(ctx, []string{volume})
 	if err != nil {
 		return err
 	}

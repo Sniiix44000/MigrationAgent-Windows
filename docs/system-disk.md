@@ -83,3 +83,21 @@ migrationagent.exe capture-system -base E:\Migration\system-base.raw -output E:\
 ```
 
 Le rapport JSON indique la taille du disque et du cliché, la taille de secteur et le numéro GPT de la partition Windows. Vérifier la base avec `gpt-info` et relever l’empreinte de la partition avec `gpt-partition-hash` en utilisant ce numéro. La base doit rester intacte pour la génération et l’application du delta. Si les GPT ou les données hors de la partition Windows ont changé, capturer une nouvelle base. Réutiliser `gpt-apply` ou `gpt-apply-direct` sur une cible arrêtée. La capture historique de volumes de données reste accessible via `capture`.
+
+### Mesures de référence sur W10-REBOND
+
+Le 28 novembre 2026, l’agent 0.0.2 a capturé à chaud Windows 10 Entreprise x64, build 19045, en GPT/UEFI. Le disque source était le disque 0. L’agent a écrit la base RAW sur le disque 1, qui hébergeait E: en NTFS. Les heures sont celles de Paris.
+
+| Mesure | Valeur relevée |
+| --- | --- |
+| Taille de la base RAW | 77 309 411 328 octets (72 Gio) |
+| Taille de secteur logique | 512 octets |
+| Taille de la partition GPT 4 et du cliché VSS | 76 714 515 456 octets |
+| Espace libre sur E: avant la capture | 93 894 201 344 octets (87,4 Gio) |
+| Temps écoulé entre le lancement de `capture-system` à 20 h 13 min 58 s et son rapport à 21 h 04 min 16 s | 50 min 18 s |
+| Débit moyen rapporté à la taille de l’image logique | 24,4 Mio/s |
+| Vérification GPT des deux tables | Réussie |
+| Secteur d’amorçage NTFS de secours dans le cliché | Identique au secteur principal |
+| SHA-256 de la partition 4 dans la base | `5e80e7f58c3cee76d71eba3c17a15364dda67ba0f9138a17bbc88a57b171255d` |
+
+Le débit couvre la capture jusqu’à la publication de la base locale. À la clôture du relevé, le SHA-256 du disque entier n’était pas disponible et la tâche de delta avait atteint son délai d’attente. [Reprise de la qualification](../HANDOFF.md#reprendre-la-qualification-de-w10-rebond)

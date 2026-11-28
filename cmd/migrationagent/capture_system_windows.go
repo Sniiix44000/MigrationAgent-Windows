@@ -127,7 +127,7 @@ func captureSystem(ctx context.Context, stdout, stderr io.Writer, output, basePa
 				return err
 			}
 		}
-		return withSnapshot(ctx, geometry.Volume, stderr, func(snapshot blockreader.Reader) error {
+		return withSnapshot(ctx, vss.NewSystemProvider(stderr), geometry.Volume, func(snapshot blockreader.Reader) error {
 			if err := systemdisk.ValidateSnapshotBoot(snapshot, result.Partition.Size, geometry.Sector); err != nil {
 				return err
 			}

@@ -3,15 +3,21 @@ $ProgressPreference = 'SilentlyContinue'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 
 function New-MigrationShadow {
-    param([string]$VolumePath)
+    param([string]$VolumePath, [switch]$SystemVolume)
 
     $volume = Get-Volume -Path $VolumePath -ErrorAction Stop
-    if ($volume.FileSystem -ne 'NTFS') { throw 'Only NTFS data volumes are supported.' }
+    if ($volume.FileSystem -ne 'NTFS') { throw 'Only NTFS volumes are supported.' }
 
     $partition = Get-Partition -Volume $volume -ErrorAction Stop
-    if (@($partition).Count -ne 1 -or !$partition.DriveLetter -or
-        $partition.IsBoot -or $partition.IsSystem -or
-        "$($partition.DriveLetter):" -eq $env:SystemDrive) {
+    if (@($partition).Count -ne 1 -or !$partition.DriveLetter) {
+        throw 'Select a single NTFS partition with a drive letter.'
+    }
+    $windowsDrive = "$($partition.DriveLetter):" -eq $env:SystemDrive
+    if ($SystemVolume) {
+        if (!$windowsDrive -or !$partition.IsBoot) {
+            throw 'Select the NTFS partition containing the running Windows installation.'
+        }
+    } elseif ($partition.IsBoot -or $partition.IsSystem -or $windowsDrive) {
         throw 'Select a single NTFS data partition with a drive letter, outside the Windows boot/system volumes.'
     }
 
@@ -23,6 +29,11 @@ function New-MigrationShadow {
         throw "VSS snapshot creation failed (Win32_ShadowCopy return value $($response.ReturnValue))."
     }
     [Console]::WriteLine([string]$response.ShadowID)
+}
+
+function New-MigrationSystemShadow {
+    param([string]$VolumePath)
+    New-MigrationShadow -VolumePath $VolumePath -SystemVolume
 }
 
 function Get-MigrationShadowDevice {
