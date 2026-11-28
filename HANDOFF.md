@@ -175,3 +175,9 @@ Le partage SMB chiffré `MigrationCutoverLab` a été préparé sur la VM 127 de
 - Le contrôleur a été interrompu pendant un transfert simulé avec PostgreSQL. Au redémarrage, le transfert a conservé son ID et est passé **À réconcilier**. La reprise explicite a terminé la précopie avec une seule capture et deux tentatives de transfert.
 
 [Architecture de migration](docs/architecture.md) · [Reconstruction du disque système](docs/system-disk.md) · [Feuille de route du pilote](docs/architecture.md#feuille-de-route-du-pilote)
+
+## Reprise du chantier Web Proxmox
+
+La création Web accepte un disque RAW vierge sur LVM ou LVM-thin pour une taille source exprimée en Gio entiers. Proxmox reçoit une seule demande de création de VM arrêtée, avec OVMF, Q35, disque EFI et `sata0`. La console relit ensuite les disques candidats sur le stockage enregistré et affiche les paramètres du volume pour l’adaptateur. La création sans disque reste disponible.
+
+Les tests Go, `go vet`, la vérification JavaScript et le parcours Edge à 390 et 1320 px avec API simulée ont réussi. Sur le cluster de laboratoire, utiliser un VMID dédié et un jeton restreint pour vérifier la création, le disque et le lien désactivé. Comparer la taille en octets de `sata0` à celle de la référence GPT vérifiée. Initialiser le disque, renseigner l’entrée autorisée dans `proxmox-disks.json`, puis vérifier le précontrôle et le refus `TARGET_BINDING` sur une entrée de test. Reprendre ensuite les deux précopies Web, la reprise HTTPS et le démarrage isolé. [Procédure opérateur](docs/controller-web.md#lire-linventaire-des-hyperviseurs)

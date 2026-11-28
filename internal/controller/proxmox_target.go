@@ -30,6 +30,7 @@ func (e *Engine) checkLinkedTarget(ctx context.Context, op Operation) error {
 }
 
 type proxmoxTargetReport struct {
+	TargetName   string          `json:"targetName,omitempty"`
 	ConnectionID string          `json:"connectionId"`
 	ObservedAt   time.Time       `json:"observedAt"`
 	VM           *hypervisorVM   `json:"vm,omitempty"`
@@ -37,6 +38,13 @@ type proxmoxTargetReport struct {
 	Issues       []string        `json:"issues"`
 	Network      *[]proxmoxNIC   `json:"network,omitempty"`
 	NetworkIssue string          `json:"networkIssue,omitempty"`
+	Disks        *[]proxmoxDisk  `json:"disks,omitempty"`
+	DiskIssue    string          `json:"diskIssue,omitempty"`
+}
+
+type proxmoxDisk struct {
+	Slot   string `json:"slot"`
+	Volume string `json:"volume"`
 }
 
 type proxmoxNIC struct {
@@ -47,8 +55,10 @@ type proxmoxNIC struct {
 }
 
 var proxmoxNICKey = regexp.MustCompile(`^net[0-9]+$`)
+var proxmoxDiskSlot = regexp.MustCompile(`^(sata|scsi|virtio)[0-9]+$`)
+var proxmoxOwnedVolume = regexp.MustCompile(`^[A-Za-z0-9_.-]+:vm-([0-9]+)-disk-[0-9]+$`)
 
-func readProxmoxNICs(ctx context.Context, client *http.Client, endpoint string, credentials Credentials, target ProxmoxTarget) ([]proxmoxNIC, error) {
+func readProxmoxVMConfig(ctx context.Context, client *http.Client, endpoint string, credentials Credentials, target ProxmoxTarget) (map[string]json.RawMessage, error) {
 	var response struct {
 		Data map[string]json.RawMessage `json:"data"`
 	}
@@ -60,8 +70,20 @@ func readProxmoxNICs(ctx context.Context, client *http.Client, endpoint string, 
 	if response.Data == nil {
 		return nil, problem{"configuration de VM absente de la réponse Proxmox"}
 	}
+	return response.Data, nil
+}
+
+func readProxmoxNICs(ctx context.Context, client *http.Client, endpoint string, credentials Credentials, target ProxmoxTarget) ([]proxmoxNIC, error) {
+	config, err := readProxmoxVMConfig(ctx, client, endpoint, credentials, target)
+	if err != nil {
+		return nil, err
+	}
+	return parseProxmoxNICs(config)
+}
+
+func parseProxmoxNICs(config map[string]json.RawMessage) ([]proxmoxNIC, error) {
 	interfaces := make([]proxmoxNIC, 0)
-	for id, raw := range response.Data {
+	for id, raw := range config {
 		if !proxmoxNICKey.MatchString(id) {
 			continue
 		}
@@ -95,7 +117,29 @@ func readProxmoxNICs(ctx context.Context, client *http.Client, endpoint string, 
 	return interfaces, nil
 }
 
-func (e *Engine) inspectTarget(ctx context.Context, migration Migration, includeNetwork bool) (proxmoxTargetReport, error) {
+func proxmoxAdapterDisks(config map[string]json.RawMessage, vmID int, storage string) []proxmoxDisk {
+	disks := make([]proxmoxDisk, 0)
+	owner := strconv.Itoa(vmID)
+	for slot, raw := range config {
+		if !proxmoxDiskSlot.MatchString(slot) {
+			continue
+		}
+		var setting string
+		if json.Unmarshal(raw, &setting) != nil {
+			continue
+		}
+		volume, options, _ := strings.Cut(setting, ",")
+		match := proxmoxOwnedVolume.FindStringSubmatch(volume)
+		if match != nil && match[1] == owner && strings.HasPrefix(volume, storage+":") &&
+			!slices.Contains(strings.Split(options, ","), "media=cdrom") {
+			disks = append(disks, proxmoxDisk{Slot: slot, Volume: volume})
+		}
+	}
+	slices.SortFunc(disks, func(a, b proxmoxDisk) int { return strings.Compare(a.Slot, b.Slot) })
+	return disks
+}
+
+func (e *Engine) inspectTarget(ctx context.Context, migration Migration, includeConfig bool) (proxmoxTargetReport, error) {
 	if migration.ProxmoxTarget == nil {
 		return proxmoxTargetReport{}, errMissing
 	}
@@ -108,11 +152,19 @@ func (e *Engine) inspectTarget(ctx context.Context, migration Migration, include
 	}
 	target := *migration.ProxmoxTarget
 	report, err := inspectProxmoxTarget(ctx, hypervisorClient, connection.Endpoint, credentials, target, migration.Storage)
-	if err != nil || !includeNetwork || report.VM == nil || report.VM.Node != target.Node {
+	report.TargetName = migration.Target
+	if err != nil || !includeConfig || report.VM == nil || report.VM.Node != target.Node {
 		return report, err
 	}
-	interfaces, err := readProxmoxNICs(ctx, hypervisorClient, connection.Endpoint, credentials, target)
+	config, err := readProxmoxVMConfig(ctx, hypervisorClient, connection.Endpoint, credentials, target)
 	if err != nil {
+		report.DiskIssue = "Impossible de lire les disques configurés. Vérifiez l’accès du jeton à la configuration de la VM."
+	} else {
+		disks := proxmoxAdapterDisks(config, target.VMID, migration.Storage)
+		report.Disks = &disks
+	}
+	interfaces, err := parseProxmoxNICs(config)
+	if config == nil || err != nil {
 		report.NetworkIssue = "Impossible de lire la configuration réseau. Vérifiez l’accès du jeton à la configuration de la VM."
 	} else {
 		report.Network = &interfaces

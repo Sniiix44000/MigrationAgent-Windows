@@ -179,8 +179,11 @@
         </div>
         <label>Pont réseau facultatif<select name="bridge" disabled aria-describedby="proxmox-create-bridge-status"></select></label>
         <p id="proxmox-create-bridge-status" role="status"></p>
+        <label>Disque système<select name="storage" disabled aria-describedby="proxmox-create-storage-status"></select></label>
+        <label>Taille exacte du disque source (Gio)<input name="diskGiB" type="number" min="1" max="65536" step="1" required disabled></label>
+        <p id="proxmox-create-storage-status" role="status"></p>
       </fieldset>
-      <p>La VM sera créée à l’arrêt et sans disque. Si vous sélectionnez un pont, la carte VirtIO sera créée avec son lien désactivé.</p>
+      <p>La VM sera créée à l’arrêt. Avec un stockage LVM, Proxmox crée un disque SATA vierge et configure le démarrage UEFI. Si vous sélectionnez un pont, le lien de la carte VirtIO sera désactivé.</p>
       <p id="proxmox-create-status" role="status"></p>
       <button type="submit" class="primary">Créer la VM</button>
       <button type="button" id="proxmox-create-check" hidden>Vérifier la tâche</button>

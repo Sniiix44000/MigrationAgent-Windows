@@ -12,16 +12,19 @@ import (
 )
 
 type proxmoxVMInput struct {
-	Node   string `json:"node"`
-	ID     int    `json:"id"`
-	Name   string `json:"name"`
-	Cores  int    `json:"cores"`
-	Memory int    `json:"memory"`
-	Bridge string `json:"bridge,omitempty"`
+	Node    string `json:"node"`
+	ID      int    `json:"id"`
+	Name    string `json:"name"`
+	Cores   int    `json:"cores"`
+	Memory  int    `json:"memory"`
+	Bridge  string `json:"bridge,omitempty"`
+	Storage string `json:"storage,omitempty"`
+	DiskGiB int    `json:"diskGiB,omitempty"`
 }
 
 var proxmoxName = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$`)
 var proxmoxBridgeName = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_.-]{0,14}$`)
+var proxmoxStorageID = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_.-]*$`)
 
 func proxmoxTokenAuth(credentials Credentials) func(*http.Request) {
 	return func(req *http.Request) {
@@ -57,6 +60,7 @@ func readProxmoxNodes(ctx context.Context, client *http.Client, endpoint string,
 type proxmoxStorage struct {
 	ID   string `json:"id"`
 	Free *int64 `json:"freeBytes,omitempty"`
+	Type string `json:"type,omitempty"`
 }
 
 func readProxmoxStorages(ctx context.Context, client *http.Client, endpoint string, credentials Credentials, node string) ([]proxmoxStorage, error) {
@@ -66,6 +70,7 @@ func readProxmoxStorages(ctx context.Context, client *http.Client, endpoint stri
 	var response struct {
 		Data []struct {
 			ID     string          `json:"storage"`
+			Type   string          `json:"type"`
 			Active json.RawMessage `json:"active"`
 			Free   *int64          `json:"avail"`
 		} `json:"data"`
@@ -81,7 +86,7 @@ func readProxmoxStorages(ctx context.Context, client *http.Client, endpoint stri
 	items := make([]proxmoxStorage, 0, len(response.Data))
 	for _, storage := range response.Data {
 		if storage.ID != "" && (string(storage.Active) == "1" || string(storage.Active) == "true") {
-			items = append(items, proxmoxStorage{ID: storage.ID, Free: storage.Free})
+			items = append(items, proxmoxStorage{ID: storage.ID, Free: storage.Free, Type: storage.Type})
 		}
 	}
 	slices.SortFunc(items, func(a, b proxmoxStorage) int { return strings.Compare(a.ID, b.ID) })
@@ -125,6 +130,29 @@ func createProxmoxVM(ctx context.Context, client *http.Client, endpoint string, 
 	values := url.Values{
 		"vmid": {strconv.Itoa(vm.ID)}, "name": {vm.Name}, "cores": {strconv.Itoa(vm.Cores)},
 		"memory": {strconv.Itoa(vm.Memory)}, "start": {"0"}, "onboot": {"0"},
+	}
+	if vm.Storage != "" || vm.DiskGiB != 0 {
+		if !proxmoxStorageID.MatchString(vm.Storage) || vm.DiskGiB < 1 || vm.DiskGiB > 65536 {
+			return "", problem{"sélectionnez un stockage et indiquez la taille exacte du disque en Gio (1 à 65536)"}
+		}
+		storages, err := readProxmoxStorages(ctx, client, endpoint, credentials, vm.Node)
+		if err != nil {
+			return "", err
+		}
+		index := slices.IndexFunc(storages, func(storage proxmoxStorage) bool {
+			return storage.ID == vm.Storage && (storage.Type == "lvm" || storage.Type == "lvmthin")
+		})
+		if index < 0 {
+			return "", problem{"le stockage LVM sélectionné n’est plus actif ou visible sur ce nœud"}
+		}
+		if free := storages[index].Free; free != nil && *free < int64(vm.DiskGiB)*(1<<30)+(4<<20) {
+			return "", problem{"espace insuffisant pour le disque système et le disque EFI"}
+		}
+		values.Set("bios", "ovmf")
+		values.Set("machine", "q35")
+		values.Set("sata0", vm.Storage+":"+strconv.Itoa(vm.DiskGiB)+",format=raw")
+		values.Set("efidisk0", vm.Storage+":1,format=raw,efitype=4m,pre-enrolled-keys=0")
+		values.Set("boot", "order=sata0")
 	}
 	if vm.Bridge != "" {
 		if !proxmoxBridgeName.MatchString(vm.Bridge) {

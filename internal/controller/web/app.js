@@ -742,8 +742,11 @@ const createVMCheck = $('proxmox-create-check');
 const createVMNode = createVMForm.elements.node;
 const createVMBridge = createVMForm.elements.bridge;
 const createVMBridgeStatus = $('proxmox-create-bridge-status');
+const createVMStorage = createVMForm.elements.storage;
+const createVMDiskSize = createVMForm.elements.diskGiB;
+const createVMStorageStatus = $('proxmox-create-storage-status');
 let creationNodes;
-let creationBridges;
+let creationOptions;
 let creationStatusLookup;
 const pendingCreations = new Map();
 const targetStorage = $('migration-target-storage');
@@ -951,24 +954,29 @@ targetVM.addEventListener('change', () => {
   targetStatus.textContent = 'Vérifiez que ce libellé correspond à la clé de cible dans la configuration de l’adaptateur.';
 });
 
-function resetCreationBridges() {
-  creationBridges?.abort();
+function resetCreationOptions() {
+  creationOptions?.abort();
   createVMBridge.replaceChildren(new Option('Sans carte réseau', ''));
   createVMBridge.disabled = true;
   createVMBridgeStatus.textContent = '';
+  createVMStorage.replaceChildren(new Option('Sans disque', ''));
+  createVMStorage.disabled = createVMDiskSize.disabled = true;
+  createVMDiskSize.value = '';
+  createVMStorageStatus.textContent = '';
 }
 
-async function loadCreationBridges() {
-  resetCreationBridges();
+async function loadCreationOptions() {
+  resetCreationOptions();
   const node = createVMNode.value;
   if (!node) return;
-  creationBridges = new AbortController();
-  const { signal } = creationBridges;
+  creationOptions = new AbortController();
+  const { signal } = creationOptions;
+  const path = '/connections/' + encodeURIComponent(targetConnection.value) +
+    '/nodes/' + encodeURIComponent(node);
+  const storageLookup = loadCreationStorages(path, signal);
   createVMBridgeStatus.textContent = 'Lecture des ponts réseau…';
   try {
-    const path = '/connections/' + encodeURIComponent(targetConnection.value) +
-      '/nodes/' + encodeURIComponent(node) + '/bridges';
-    const bridges = await api(path, { signal });
+    const bridges = await api(path + '/bridges', { signal });
     if (signal.aborted || !createVMDialog.open) return;
     for (const bridge of bridges) createVMBridge.add(new Option(bridge, bridge));
     createVMBridge.disabled = !bridges.length;
@@ -978,9 +986,30 @@ async function loadCreationBridges() {
       createVMBridgeStatus.textContent = 'Liste des ponts indisponible. ' + failure.message;
     }
   }
+  await storageLookup;
 }
 
-createVMNode.addEventListener('change', loadCreationBridges);
+async function loadCreationStorages(path, signal) {
+  createVMStorageStatus.textContent = 'Lecture des stockages LVM…';
+  try {
+    const storages = (await api(path + '/storages', { signal }))
+      .filter(storage => storage.type === 'lvm' || storage.type === 'lvmthin');
+    if (signal.aborted || !createVMDialog.open) return;
+    for (const storage of storages) {
+      const capacity = storage.freeBytes == null ? '' : ' · ' + bytes(storage.freeBytes) + ' libres';
+      createVMStorage.add(new Option(storage.id + capacity, storage.id));
+    }
+    createVMStorage.disabled = !storages.length;
+    createVMStorageStatus.textContent = storages.length ? '' : 'Aucun stockage LVM actif visible sur ce nœud.';
+  } catch (failure) {
+    if (!signal.aborted && createVMDialog.open) createVMStorageStatus.textContent = failure.message;
+  }
+}
+
+createVMStorage.addEventListener('change', () => {
+  createVMDiskSize.disabled = !createVMStorage.value;
+});
+createVMNode.addEventListener('change', loadCreationOptions);
 
 createTarget.addEventListener('click', async () => {
   creationNodes?.abort();
@@ -989,7 +1018,7 @@ createTarget.addEventListener('click', async () => {
   const pendingCreation = pendingCreations.get(id);
   const preferredNode = targetVM.selectedOptions[0]?.dataset.node;
   createVMForm.reset();
-  resetCreationBridges();
+  resetCreationOptions();
   createVMFields.disabled = createVMSubmit.disabled = true;
   createVMFields.hidden = createVMSubmit.hidden = Boolean(pendingCreation);
   createVMCheck.hidden = !pendingCreation;
@@ -1010,7 +1039,7 @@ createTarget.addEventListener('click', async () => {
     else if (nodes.includes(preferredNode)) createVMNode.value = preferredNode;
     createVMFields.disabled = createVMSubmit.disabled = nodes.length === 0;
     createVMStatus.textContent = nodes.length ? '' : 'Aucun nœud Proxmox en ligne sur cette connexion.';
-    loadCreationBridges();
+    loadCreationOptions();
   } catch (failure) {
     if (!signal.aborted && createVMDialog.open) createVMStatus.textContent = failure.message;
   }
@@ -1022,7 +1051,7 @@ createVMDialog.addEventListener('cancel', event => {
 createVMDialog.addEventListener('close', () => {
   if (!createVMDialog.open) {
     creationNodes?.abort();
-    resetCreationBridges();
+    resetCreationOptions();
     creationStatusLookup?.abort();
   }
 });
@@ -1032,6 +1061,7 @@ createVMForm.addEventListener('submit', async event => {
   if (createVMSubmit.disabled) return;
   const vm = Object.fromEntries(new FormData(createVMForm));
   for (const field of ['id', 'cores', 'memory']) vm[field] = Number(vm[field]);
+  if (vm.storage) vm.diskGiB = Number(vm.diskGiB);
   const id = targetConnection.value;
   const base = '/connections/' + encodeURIComponent(id);
   createVMSubmit.disabled = createVMFields.disabled = createVMClose.disabled = true;
@@ -1087,7 +1117,10 @@ async function checkCreation() {
         targetVM.value = label;
         targetVM.disabled = false;
         targetVM.dispatchEvent(new Event('change'));
-        targetStatus.textContent = 'VM créée. Choisissez le stockage et vérifiez la clé de cible dans la configuration de l’adaptateur.';
+        if (vm.storage) migrationForm.elements.storage.value = vm.storage;
+        targetStatus.textContent = vm.storage
+          ? 'VM et disque vierge créés. Initialisez le disque avec la référence avant la première précopie.'
+          : 'VM créée. Choisissez le stockage et vérifiez la clé de cible dans la configuration de l’adaptateur.';
         createVMDialog.close();
         return;
       }
@@ -1390,17 +1423,41 @@ async function loadTargetReport() {
   try {
     const report = await api('/migrations/' + encodeURIComponent(inspectedMigration) + '/target', { signal });
     if (signal.aborted || !targetReportDialog.open) return;
-    targetReportStatus.textContent = report.issues.length || report.networkIssue ? 'Points à vérifier' : 'VM arrêtée et stockage visible.';
+    targetReportStatus.textContent = report.issues.length || report.networkIssue || report.diskIssue || report.disks?.length === 0
+      ? 'Points à vérifier' : 'VM arrêtée et stockage visible.';
     const vm = report.vm;
     const networkReport = report.networkIssue ? '<p>' + html(report.networkIssue) + '</p>' :
       report.network ? targetNetworkMarkup(report.network) : '';
+    let diskReport = '';
+    if (report.diskIssue) {
+      diskReport = '<p>' + html(report.diskIssue) + '</p>';
+    } else if (report.disks) {
+      diskReport = report.disks.length
+        ? '<ul>' + report.disks.map(disk => {
+          let binding = '';
+          if (!report.issues.length && report.targetName && vm) {
+            const fields = {
+              connectionId: report.connectionId,
+              vmid: Number(vm.id),
+              slot: disk.slot,
+              volume: disk.volume
+            };
+            binding = '<details><summary>Paramètres pour l’adaptateur</summary>' +
+              '<p>Dans <code>proxmox-disks.json</code>, reportez ces champs dans l’entrée <code>targets</code> nommée <code>' +
+              html(report.targetName) + '</code>.</p><pre>' + html(JSON.stringify(fields, null, 2)) + '</pre></details>';
+          }
+          return '<li><strong>' + html(disk.slot) + '</strong> · <code>' + html(disk.volume) + '</code>' + binding + '</li>';
+        }).join('') + '</ul>'
+        : '<p>Aucun disque candidat rattaché à la VM sur le stockage sélectionné.</p>';
+    }
     targetReportData.innerHTML = '<div class="metrics">' +
       (vm ? metric('VM', vm.name || vm.id) + metric('Nœud actuel', vm.node) + metric('État', vmStates[vm.status] ?? vm.status) : '') +
       (report.connectionId ? metric('Identifiant de connexion', report.connectionId) : '') +
       (report.storage ? metric('Stockage', report.storage.id) + metric('Espace libre', bytes(report.storage.freeBytes)) : '') +
       metric('Heure du relevé', date(report.observedAt)) + '</div>' +
       (report.issues.length ? '<ul>' + report.issues.map(issue => '<li>' + html(issue) + '</li>').join('') + '</ul>' : '') +
-      (networkReport ? '<h3>Réseau configuré</h3>' + networkReport : '');
+      (networkReport ? '<h3>Réseau configuré</h3>' + networkReport : '') +
+      (diskReport ? '<h3>Disques sur le stockage cible</h3>' + diskReport : '');
   } catch (failure) {
     if (!signal.aborted && targetReportDialog.open) targetReportStatus.textContent = failure.message;
   } finally {

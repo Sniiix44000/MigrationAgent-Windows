@@ -25,7 +25,7 @@ func TestProxmoxTargetReservation(t *testing.T) {
 			if r.Method != http.MethodGet || r.URL.Query().Get("current") != "1" {
 				t.Error("expected a read of the current VM configuration")
 			}
-			_, _ = w.Write([]byte(`{"data":{"net2":"virtio=00:11:22:33:44:55,bridge=vmbr1","net0":"virtio=00:11:22:33:44:56,bridge=vmbr0,tag=20,link_down=1","cores":2}}`))
+			_, _ = w.Write([]byte(`{"data":{"net2":"virtio=00:11:22:33:44:55,bridge=vmbr1","net0":"virtio=00:11:22:33:44:56,bridge=vmbr0,tag=20,link_down=1","cores":2,"scsi0":"lvm:vm-127-disk-0,size=72G","scsi1":"other:vm-127-disk-1","scsi2":"lvm:vm-128-disk-0","sata0":"lvm:vm-127-disk-2,media=cdrom","unused0":"lvm:vm-127-disk-3","efidisk0":"lvm:vm-127-disk-4"}}`))
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -67,10 +67,17 @@ func TestProxmoxTargetReservation(t *testing.T) {
 		t.Fatalf("target not saved: %+v", m.ProxmoxTarget)
 	}
 	report := fromJSON[proxmoxTargetReport](t, request(t, h, http.MethodGet, "/v1/migrations/"+m.ID+"/target", "", "", "replicator", 200))
-	if report.ConnectionID != "cluster" || report.NetworkIssue != "" || report.Network == nil || len(*report.Network) != 2 {
+	if report.TargetName != m.Target || report.ConnectionID != "cluster" || report.VM == nil || report.VM.ID != "127" {
+		t.Fatalf("unexpected adapter target identity: %+v", report)
+	}
+	if report.NetworkIssue != "" || report.Network == nil || len(*report.Network) != 2 {
 		t.Fatalf("network missing from target report: %+v", report)
 	}
 	nics := *report.Network
+	if report.DiskIssue != "" || report.Disks == nil || len(*report.Disks) != 1 ||
+		(*report.Disks)[0] != (proxmoxDisk{Slot: "scsi0", Volume: "lvm:vm-127-disk-0"}) {
+		t.Fatalf("unexpected adapter disks: %+v", report)
+	}
 	if nics[0] != (proxmoxNIC{ID: "net0", Bridge: "vmbr0", VLAN: "20", LinkDown: true}) ||
 		nics[1] != (proxmoxNIC{ID: "net2", Bridge: "vmbr1"}) {
 		t.Fatalf("unexpected network interfaces: %+v", nics)
