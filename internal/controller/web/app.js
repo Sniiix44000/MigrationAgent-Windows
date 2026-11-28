@@ -355,7 +355,8 @@ function renderJournal() {
   const state = $('journal-state').value;
   const kind = $('journal-kind').value;
   const matches = model.jobs.filter(j => (!migration || j.migrationId === migration) && (!kind || j.kind === kind) && (!state || j.state === state) &&
-    [j.id, labelFor(j.migrationId), jobs[j.kind], j.failureCode, ...j.events.map(e => e.code)]
+    [j.id, labelFor(j.migrationId), jobs[j.kind], j.failureCode, j.failureMessage,
+      ...j.events.flatMap(e => [e.code, e.message, e.actor])]
       .some(value => value && searchText(value).includes(query)));
   const opened = new Set([...$('history').querySelectorAll('details[open]')].map(element => element.dataset.job));
   const operationHistory = matches.slice(0, journalLimit).map(j => {
@@ -366,7 +367,8 @@ function renderJournal() {
       html(date(j.startedAt)) + '</time>' + badge(j) + '</summary><div class="entry-content"><ol>' +
       j.events.map(e => '<li><time>' + html(date(e.at)) + '</time> · ' + html(events[e.action] ?? e.action) +
         (e.step ? ' · ' + html(label(e.step)) : '') + ' · ' + html(e.actor) +
-        (e.code ? ' · <code>' + html(e.code) + '</code> · ' + html(e.message) : '') + '</li>').join('') +
+        (e.code ? ' · <code>' + html(e.code) + '</code>' : '') +
+        (e.message ? ' · ' + html(e.message) : '') + '</li>').join('') +
       '</ol><a href="/v1/jobs/' + encodeURIComponent(j.id) + '/log">Télécharger le journal</a></div></details>';
   }).join('');
   const settingHistory = query || state || kind || migration ? '' : [...(model.audit ?? [])].reverse().map(e => '<div class="row"><strong>' +
