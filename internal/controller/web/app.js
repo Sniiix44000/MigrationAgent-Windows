@@ -364,7 +364,14 @@ function render() {
   if (detailMarkup !== latestDetail) {
     const panel = $('detail');
     const opened = detailMigration === selected ? new Set([...panel.querySelectorAll('details[open]')].map(element => element.dataset.panel)) : new Set();
+    const previousTransaction = panel.querySelector('#transaction');
+    const restoreTransactionFocus = document.activeElement === previousTransaction;
     panel.innerHTML = detailMarkup;
+    const transaction = panel.querySelector('#transaction');
+    if (transaction && previousTransaction?.dataset.decision === transaction.dataset.decision) {
+      transaction.value = previousTransaction.value;
+      if (restoreTransactionFocus) transaction.focus({ preventScroll: true });
+    }
     panel.querySelectorAll('details[data-panel]').forEach(element => {
       if (detailMigration === selected) element.open = opened.has(element.dataset.panel);
     });
@@ -395,7 +402,7 @@ function renderJournal() {
   const kind = $('journal-kind').value;
   const filtered = Boolean(query || state || kind || migration);
   const matches = model.jobs.filter(j => (!migration || j.migrationId === migration) && (!kind || j.kind === kind) && (!state || j.state === state) &&
-    [j.id, labelFor(j.migrationId), jobs[j.kind], j.failureCode, j.failureMessage,
+    [j.id, labelFor(j.migrationId), jobs[j.kind], j.failureCode, j.failure,
       ...j.events.flatMap(e => [e.code, e.message, e.actor])]
       .some(value => value && searchText(value).includes(query)));
   const opened = new Set([...$('history').querySelectorAll('details[open]')].map(element => element.dataset.job));
@@ -580,7 +587,8 @@ function task(operation, migration) {
     }[phase.key]];
     decision = '<div class="decision"><p>' + html(phase.prompt) + '</p>' +
       (procedure ? '<p class="procedure-text">' + html(procedure) + '</p>' : '') +
-      (transaction ? '<label>Heure locale de la transaction (facultatif)<input id="transaction" type="datetime-local" step="1"></label>' : '') +
+      (transaction ? '<label>Heure locale de la transaction (facultatif)<input id="transaction" type="datetime-local" step="1" data-decision="' +
+        html(j.id + '/' + phase.key) + '"></label>' : '') +
       button('Confirmer', 'confirm', 'primary') +
       (phase.key === 'open_traffic' ? button('Écritures cible restées fermées', 'traffic_closed', 'danger') :
         button(abortLabel, 'abort', 'danger')) + '</div>';
@@ -1273,7 +1281,9 @@ $('workspace').addEventListener('click', async event => {
   const job = model.jobs.find(j => j.id === jobID);
   if (!job) return;
   const phase = model.workflows[job.kind][job.step];
-  const value = $('transaction')?.value;
+  const transaction = $('transaction');
+  if (action === 'confirm' && transaction && !transaction.reportValidity()) return;
+  const value = transaction?.value;
   const transactionAt = action === 'confirm' && value ? new Date(value).toISOString() : undefined;
   if (action === 'retry' && needsWindowsCredentials(job, phase)) {
     deploymentRetry = { id: job.id, step: phase.key };

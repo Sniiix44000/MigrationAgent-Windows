@@ -14,6 +14,8 @@ Un test HTTPS automatisé confirme qu’un même client, avec la seule racine pr
 
 
 **Parcours Web Proxmox.** La console filtre l’inventaire, actualise les VM et les stockages, et retrouve une tâche acceptée après fermeture du suivi dans le même onglet. Edge à 390 et 1320 px avec API simulée a confirmé la reprise avec un seul ordre de création et le retrait des sélections devenues indisponibles. Qualifier le parcours avec un jeton restreint sur le cluster de laboratoire. [Lire l’inventaire des hyperviseurs](docs/controller-web.md#lire-linventaire-des-hyperviseurs)
+
+**Console opérateur.** Edge à 390 et 1320 px avec API simulée a validé le journal filtré par migration et type, le tri des migrations, l’actualisation des connexions et de leur inventaire, la sélection de la source au déploiement et la conservation de l’heure saisie pendant l’actualisation d’une étape. Qualifier ces parcours sur le contrôleur de laboratoire. [Utiliser le contrôleur Web](docs/controller-web.md)
 **État au 22 novembre 2026.** Le contrôleur Web gère les précopies, les répétitions, les bascules et les retours avec PostgreSQL. Le raccordement VSS/HTTPS et la reprise PostgreSQL ont été vérifiés localement. Le pilotage de Proxmox par le contrôleur reste à qualifier sur le site.
 
 - **Dépôt.** Branche `codex/feuille-de-route-pilote`, dernier commit publié connu `04bfdba`. Le développement récent et ce handoff sont dans les modifications locales.
