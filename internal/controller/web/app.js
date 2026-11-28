@@ -151,21 +151,33 @@ async function loadConnections() {
   }
 }
 
-async function showConnectionInventory(connection) {
+let inventoryLookup;
+let inventoryConnection;
+
+function showConnectionInventory(connection) {
+  const dialog = $('inventory-dialog');
+  inventoryConnection = connection;
+  $('inventory-title').textContent = 'Inventaire des VM · ' + connection.name;
+  $('inventory-filter').value = '';
+  dialog.showModal();
+  loadConnectionInventory();
+}
+
+async function loadConnectionInventory() {
+  const connection = inventoryConnection;
   const dialog = $('inventory-dialog');
   const status = $('inventory-status');
   const list = $('inventory-list');
   const filter = $('inventory-filter');
+  const refresh = $('inventory-refresh');
+  inventoryLookup?.abort();
   const request = new AbortController();
-  const abort = () => request.abort();
-  dialog.addEventListener('close', abort, { once: true });
-  $('inventory-title').textContent = 'Inventaire des VM · ' + connection.name;
+  inventoryLookup = request;
+  refresh.disabled = true;
   status.textContent = 'Lecture de l’inventaire…';
   $('inventory-filter-field').hidden = true;
-  filter.value = '';
   filter.oninput = null;
   list.replaceChildren();
-  dialog.showModal();
   try {
     const machines = await api('/connections/' + encodeURIComponent(connection.id) + '/inventory', { signal: request.signal });
     if (!dialog.open || request.signal.aborted) return;
@@ -195,10 +207,18 @@ async function showConnectionInventory(connection) {
       });
       status.textContent = visible ? visible + ' VM visibles' : 'Aucune VM ne correspond à cette recherche.';
     };
+    if (machines.length && filter.value) filter.oninput();
   } catch (failure) {
     if (dialog.open && !request.signal.aborted) status.textContent = failure.message;
+  } finally {
+    if (!request.signal.aborted) refresh.disabled = false;
   }
 }
+
+$('inventory-refresh').addEventListener('click', loadConnectionInventory);
+$('inventory-dialog').addEventListener('close', () => {
+  if (!$('inventory-dialog').open) inventoryLookup?.abort();
+});
 
 function deployable(migration) {
   return !migration.agentReady && !migration.activeJob && !migration.sourceFenced && !migration.productionOnTarget;
