@@ -38,4 +38,29 @@ func TestConnectionsKeepCredentialsPrivate(t *testing.T) {
 		bytes.Contains(listed.Body.Bytes(), []byte("sealedCredentials")) {
 		t.Fatal("credentials were not stored and reported as expected")
 	}
+	path := "/v1/connections/" + connection.ID
+	request(t, h, "GET", path+"/inventory", "", "", "observe", 403)
+	request(t, h, "GET", path+"/inventory", "", "", "admin", 409)
+	const token = `{"username":"example@pve!inventory","password":"rotated-test-secret"}`
+	request(t, h, "PUT", path+"/credentials", token, "", "observe", 403)
+	request(t, h, "PUT", path+"/credentials", token, "", "admin", 200)
+	if err := json.Unmarshal(store.data, &saved); err != nil {
+		t.Fatal(err)
+	}
+	plain, err = e.profileCipher.Open(nil, nil, saved.Connections[0].SealedCredentials, []byte("hypervisor:"+connection.ID))
+	if err != nil || string(plain) != token || bytes.Contains(store.data, []byte("rotated-test-secret")) {
+		t.Fatal("token rotation did not update the encrypted credentials")
+	}
+	request(t, h, "DELETE", path+"/credentials", "", "", "observe", 403)
+	request(t, h, "DELETE", path+"/credentials", "", "", "admin", 200)
+	request(t, h, "DELETE", path+"/credentials", "", "", "admin", 200)
+	request(t, h, "GET", path+"/inventory", "", "", "admin", 409)
+	saved = state{}
+	if err := json.Unmarshal(store.data, &saved); err != nil {
+		t.Fatal(err)
+	}
+	if len(saved.Connections) != 1 || saved.Connections[0].ID != connection.ID ||
+		saved.Connections[0].HasCredentials || len(saved.Connections[0].SealedCredentials) != 0 {
+		t.Fatal("credential removal should keep the connection and clear its credentials")
+	}
 }

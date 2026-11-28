@@ -69,8 +69,11 @@ func (e *Engine) receiveAgentReport(w http.ResponseWriter, r *http.Request) {
 			s.Enrollments[m.ID] = agentIdentity{TokenHash: secretHash(report.Identity)}
 			s.Audit = append(s.Audit, Event{At: now, Actor: "agent", Step: m.ID, Action: "agent_enrolled"})
 		}
-		summary := summarizeInventory(report.Inventory)
-		m.Inventory, m.AgentReady = &summary, true
+		summary := summarizeInventory(report.Inventory, now)
+		if m.Inventory == nil || m.Inventory.ObservedAt == nil || !m.Inventory.ObservedAt.After(now) {
+			m.Inventory = &summary
+		}
+		m.AgentReady = true
 		return nil
 	})
 	switch {

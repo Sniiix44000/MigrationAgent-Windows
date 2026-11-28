@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"migrationagent-windows/internal/enrollment"
+	"migrationagent-windows/internal/inventory"
 )
 
 type Credentials struct {
@@ -78,6 +79,13 @@ func (h Hooks) Ready(phase string) bool {
 }
 
 func (h Hooks) Run(ctx context.Context, op Operation) (Metrics, error) {
+	for _, summary := range []**InventorySummary{&op.Migration.Inventory, &op.Metrics.Inventory} {
+		if *summary != nil {
+			copy := **summary
+			copy.Details = nil
+			*summary = &copy
+		}
+	}
 	data, err := json.Marshal(op)
 	if err != nil {
 		return Metrics{}, err
@@ -136,7 +144,25 @@ func (s Simulator) Run(ctx context.Context, op Operation) (Metrics, error) {
 	}
 	switch op.Phase {
 	case "inventory":
-		return Metrics{Inventory: &InventorySummary{Windows: "Windows Server 2025", Architecture: "x64", DiskBytes: 80 << 30, Compatible: true}}, nil
+		summary := summarizeInventory(inventory.Inventory{
+			Host: inventory.Host{WindowsCaption: "Windows Server 2025", WindowsVersion: "10.0.26100",
+				WindowsBuild: "26100", Architecture: "x64", MachineType: "virtual", Model: "VM de démonstration"},
+			Disks: []inventory.Disk{{FriendlyName: "Disque système", Size: 80 << 30, PartitionStyle: 2,
+				BusType: 1, LogicalSectorSize: 512, PhysicalSectorSize: 4096, IsBoot: true, IsSystem: true}},
+			Partitions: []inventory.Partition{
+				{Number: 1, Offset: 1 << 20, Size: 100 << 20, IsEFI: true, IsSystem: true},
+				{Number: 2, Offset: 101 << 20, Size: 16 << 20, GPTType: "{E3C9E316-0B5C-4DB8-817D-F92DF00215AE}"},
+				{Number: 3, Offset: 117 << 20, Size: 79 << 30, IsBoot: true, AccessPaths: []string{"C:\\"}, VolumeIDs: []string{"demo-c"}},
+			},
+			Volumes: []inventory.Volume{{ObjectID: "demo-c", DriveLetter: "C", FileSystem: "NTFS",
+				Label: "Windows", Size: 79 << 30, SizeRemaining: 42 << 30}},
+			NetworkAdapters: []inventory.NetworkAdapter{{InterfaceIndex: 1, Description: "Ethernet de démonstration",
+				InterfaceGUID: "{c498bc6e-233f-4718-9985-2ab23fe52b92}", ConnectionName: "Ethernet",
+				PNPDeviceID: "ROOT\\NET\\0000", MACAddress: "02:00:00:00:00:20",
+				IPEnabled: true, Addresses: []string{"192.0.2.20"}, Subnets: []string{"255.255.255.0"},
+				Gateways: []string{"192.0.2.1"}, DNSServers: []string{"192.0.2.53"}}},
+		}, time.Now().UTC())
+		return Metrics{Inventory: &summary}, nil
 	case "check_cutover":
 		return Metrics{EstimatedDowntimeMillis: 3000}, nil
 	case "capture", "capture_final", "rehearse_delta":
@@ -184,7 +210,7 @@ func (e *Engine) Recover(ctx context.Context) error {
 	return e.store.Update(ctx, func(s *state) error {
 		for _, j := range s.Jobs {
 			if j.State == "running" {
-				j.requireReconciliation(time.Now().UTC(), "le contrôleur a été interrompu pendant cette étape")
+				j.requireReconciliation(time.Now().UTC(), "CONTROLLER_INTERRUPTED", "le contrôleur a été interrompu. Vérifier l’état externe avant de reprendre")
 			}
 		}
 		return nil
@@ -244,12 +270,12 @@ func (e *Engine) work(ctx context.Context) (bool, error) {
 		j := selected
 		m := s.Migrations[j.MigrationID]
 		phase := workflows[j.Kind][j.Step].Key
-		if j.Kind == "deploy" && !e.simulation {
+		if e.needsWindowsCredentials(j.Kind, phase) {
 			if j.WindowsProfileID != "" {
 				credentials, profileErr := e.profileCredentials(s, j.WindowsProfileID)
 				if profileErr != nil {
 					missingCredentials = true
-					j.requireReconciliation(now, profileErr.Error())
+					j.requireReconciliation(now, "WINDOWS_PROFILE_UNAVAILABLE", profileErr.Error())
 					return nil
 				}
 				op.Credentials = credentials
@@ -257,14 +283,14 @@ func (e *Engine) work(ctx context.Context) (bool, error) {
 				op.Credentials = value.(*Credentials)
 			} else {
 				missingCredentials = true
-				j.requireReconciliation(now, "ressaisir le compte Windows pour reprendre cette étape")
+				j.requireReconciliation(now, "WINDOWS_CREDENTIALS_REQUIRED", "ressaisir le compte Windows pour reprendre cette étape")
 				return nil
 			}
 			if phase == "install_agent" && e.agentOrigin != "" {
 				config, issueErr := e.issueEnrollment(s, m, now)
 				if issueErr != nil {
 					missingCredentials = true
-					j.fail(m, now, issueErr.Error())
+					j.fail(m, now, "AGENT_ALREADY_ENROLLED", issueErr.Error())
 					e.secrets.Delete(j.ID)
 					return nil
 				}
@@ -293,17 +319,23 @@ func (e *Engine) work(ctx context.Context) (bool, error) {
 	} else {
 		metrics, runErr = e.runner.Run(phaseCtx, op)
 	}
-	cancel()
-	if op.Phase != "verify_enrollment" || e.agentOrigin == "" {
-		if runErr == nil {
-			runErr = checkMetrics(op.Phase, metrics)
+	logCode := "PHASE_COMPLETED"
+	var reason string
+	if runErr != nil {
+		logCode, reason = phaseFailure(runErr)
+	} else if op.Phase != "verify_enrollment" || e.agentOrigin == "" {
+		if err := checkMetrics(op.Phase, metrics); err != nil {
+			logCode, reason = "PHASE_METRICS_INVALID", err.Error()+". Vérifier la réponse de l’adaptateur"
 		}
 	}
-	logCode := "PHASE_COMPLETED"
-	if runErr != nil {
-		logCode = phaseFailureCode(runErr)
-	} else if op.Phase == "check_cutover" && metrics.EstimatedDowntimeMillis > int64(op.Migration.BudgetSeconds)*1000 {
-		logCode = "CUTOVER_BUDGET_EXCEEDED"
+	if errors.Is(phaseCtx.Err(), context.DeadlineExceeded) {
+		logCode, reason = "PHASE_TIMEOUT", "le délai de l’étape est dépassé. Vérifier l’adaptateur et l’état de la cible"
+	}
+	cancel()
+	if ctx.Err() != nil {
+		logCode = "CONTROLLER_INTERRUPTED"
+	} else if reason == "" && op.Phase == "check_cutover" && metrics.EstimatedDowntimeMillis > int64(op.Migration.BudgetSeconds)*1000 {
+		logCode, reason = "CUTOVER_BUDGET_EXCEEDED", "l’estimation du dernier cycle dépasse le budget de coupure"
 	}
 	slog.Info("migration phase finished", append(attributes, "code", logCode, "elapsed_ms", time.Since(started).Milliseconds())...)
 	if ctx.Err() != nil {
@@ -316,24 +348,17 @@ func (e *Engine) work(ctx context.Context) (bool, error) {
 		}
 		m := s.Migrations[j.MigrationID]
 		now := time.Now().UTC()
-		if runErr != nil {
-			reason := "étape en échec, vérifier l’adaptateur et l’état de la cible"
-			var failure hookFailure
-			if errors.As(runErr, &failure) {
-				reason = failure.Error()
-			}
-			j.FailureCode = phaseFailureCode(runErr)
+		if logCode == "CUTOVER_BUDGET_EXCEEDED" {
+			mergeMetrics(&j.Metrics, metrics)
+			j.fail(m, now, logCode, reason)
+		} else if reason != "" {
 			switch op.Phase {
 			case "transfer", "transfer_final", "apply", "apply_final", "verify", "verify_final",
 				"rehearse_delta", "boot_rehearsal", "stop_rehearsal", "boot_target", "isolate_target":
-				j.requireReconciliation(now, reason)
+				j.requireReconciliation(now, logCode, reason)
 			default:
-				j.fail(m, now, reason)
+				j.fail(m, now, logCode, reason)
 			}
-		} else if op.Phase == "check_cutover" && metrics.EstimatedDowntimeMillis > int64(m.BudgetSeconds)*1000 {
-			j.FailureCode = "CUTOVER_BUDGET_EXCEEDED"
-			mergeMetrics(&j.Metrics, metrics)
-			j.fail(m, now, "l’estimation du dernier cycle dépasse le budget de coupure")
 		} else {
 			mergeMetrics(&j.Metrics, metrics)
 			if err := j.advance(m, now, "controller", nil); err != nil {
@@ -348,12 +373,12 @@ func (e *Engine) work(ctx context.Context) (bool, error) {
 	return true, err
 }
 
-func phaseFailureCode(err error) string {
+func phaseFailure(err error) (code, reason string) {
 	var failure hookFailure
-	if errors.As(err, &failure) {
-		return strings.ToUpper(string(failure))
+	if errors.As(err, &failure) && failure.Error() != "" {
+		return strings.ToUpper(string(failure)), failure.Error()
 	}
-	return "PHASE_FAILED"
+	return "PHASE_FAILED", "étape en échec, vérifier l’adaptateur et l’état de la cible"
 }
 
 func checkMetrics(phase string, m Metrics) error {
@@ -415,6 +440,10 @@ func (e *Engine) ready(kind string) error {
 		}
 	}
 	return nil
+}
+
+func (e *Engine) needsWindowsCredentials(kind, phase string) bool {
+	return kind == "deploy" && !e.simulation && (phase != "verify_enrollment" || e.agentOrigin == "")
 }
 
 func (e *Engine) start(s *state, m *Migration, kind, key, actor string, now time.Time) *Job {

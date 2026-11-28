@@ -45,6 +45,7 @@ type Dashboard struct {
 type migrationInput struct {
 	Name            string     `json:"name"`
 	Source          string     `json:"source"`
+	SourcePlatform  *string    `json:"sourcePlatform,omitempty"`
 	Target          string     `json:"target"`
 	Storage         string     `json:"storage"`
 	BudgetSeconds   int        `json:"budgetSeconds"`
@@ -109,6 +110,9 @@ func NewHandler(e *Engine, accounts map[string]Account, anonymousDemo bool) http
 		}
 		now := time.Now().UTC()
 		m := &Migration{ID: rand.Text(), Name: input.Name, Source: input.Source, Target: input.Target, Storage: input.Storage, BudgetSeconds: input.BudgetSeconds, IntervalMinutes: input.IntervalMinutes, Procedures: input.Procedures, CreatedAt: now}
+		if input.SourcePlatform != nil {
+			m.SourcePlatform = *input.SourcePlatform
+		}
 		if err := checkMigration(m); err != nil {
 			sendError(w, err)
 			return
@@ -132,6 +136,31 @@ func NewHandler(e *Engine, accounts map[string]Account, anonymousDemo bool) http
 			return
 		}
 		respond(w, http.StatusCreated, m)
+	})
+	mux.HandleFunc("GET /v1/migrations/{id}/inventory", func(w http.ResponseWriter, r *http.Request) {
+		var report struct {
+			MigrationID    string            `json:"migrationId"`
+			Name           string            `json:"name"`
+			Source         string            `json:"source"`
+			SourcePlatform string            `json:"sourcePlatform,omitempty"`
+			Simulation     bool              `json:"simulation"`
+			Inventory      *InventorySummary `json:"inventory"`
+		}
+		err := e.store.View(r.Context(), func(s *state) error {
+			m := s.Migrations[r.PathValue("id")]
+			if m == nil || m.Inventory == nil {
+				return errMissing
+			}
+			report.MigrationID, report.Name, report.Source = m.ID, m.Name, m.Source
+			report.SourcePlatform, report.Inventory, report.Simulation = m.SourcePlatform, m.Inventory, e.simulation
+			return nil
+		})
+		if err != nil {
+			sendError(w, err)
+			return
+		}
+		w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": "inventaire-" + report.MigrationID + ".json"}))
+		respond(w, http.StatusOK, report)
 	})
 	mux.HandleFunc("PUT /v1/migrations/{id}", func(w http.ResponseWriter, r *http.Request) {
 		a, _ := authenticate(r, accounts, anonymousDemo)
@@ -167,6 +196,9 @@ func NewHandler(e *Engine, accounts map[string]Account, anonymousDemo bool) http
 				}
 			}
 			m.Name, m.BudgetSeconds, m.IntervalMinutes, m.Procedures = input.Name, input.BudgetSeconds, input.IntervalMinutes, input.Procedures
+			if input.SourcePlatform != nil {
+				m.SourcePlatform = *input.SourcePlatform
+			}
 			if err := checkMigration(m); err != nil {
 				return err
 			}
@@ -284,13 +316,13 @@ func NewHandler(e *Engine, accounts map[string]Account, anonymousDemo bool) http
 			if !a.can(jobRoles[job.Kind]) {
 				return errForbidden
 			}
-			deploymentRetry := input.Action == "retry" && job.Kind == "deploy" && !e.simulation
-			if input.Credentials != nil && !deploymentRetry {
-				return problem{"identifiants inattendus pour cette décision"}
-			}
 			steps := workflows[job.Kind]
 			if job.Step >= len(steps) || steps[job.Step].Key != input.Step {
 				return problem{"l’étape a déjà changé"}
+			}
+			deploymentRetry := input.Action == "retry" && e.needsWindowsCredentials(job.Kind, input.Step)
+			if input.Credentials != nil && !deploymentRetry {
+				return problem{"identifiants inattendus pour cette décision"}
 			}
 			m := s.Migrations[job.MigrationID]
 			now := time.Now().UTC()
@@ -331,18 +363,18 @@ func NewHandler(e *Engine, accounts map[string]Account, anonymousDemo bool) http
 				}
 				job.record(now, a.name, input.Step, "abort_requested")
 				if job.Kind == "rehearsal" && (input.Step == "boot_rehearsal" || input.Step == "validate_rehearsal" || input.Step == "stop_rehearsal") {
-					job.CancelAfterCleanup, job.Failure = true, ""
+					job.CancelAfterCleanup, job.Failure, job.FailureCode = true, "", ""
 					job.Step = len(steps) - 1
 					job.enter(m, now)
 					return nil
 				}
-				job.fail(m, now, "opération arrêtée par l’opérateur")
+				job.fail(m, now, "OPERATOR_ABORTED", "opération arrêtée par l’opérateur")
 			case "traffic_closed":
 				if job.State != "waiting" || input.Step != "open_traffic" || input.TransactionAt != nil {
 					return problem{"aucune mise en trafic à annuler"}
 				}
 				job.record(now, a.name, input.Step, "target_writes_never_opened")
-				job.fail(m, now, "l’opérateur confirme que les écritures cible sont restées fermées")
+				job.fail(m, now, "TARGET_TRAFFIC_CLOSED", "l’opérateur confirme que les écritures cible sont restées fermées")
 			default:
 				return problem{"décision inconnue"}
 			}
@@ -381,10 +413,18 @@ func NewHandler(e *Engine, accounts map[string]Account, anonymousDemo bool) http
 						break
 					}
 				}
-				fmt.Fprintf(&report, "%s | %s | %s\n", event.At.Format(time.RFC3339), label, eventLabel(event.Action))
+				fmt.Fprintf(&report, "%s | %s | %s | %s", event.At.Format(time.RFC3339), label, eventLabel(event.Action), event.Actor)
+				if event.Code != "" {
+					fmt.Fprintf(&report, " [%s] %s", event.Code, event.Message)
+				}
+				report.WriteByte('\n')
 			}
-			if job.Failure != "" {
-				fmt.Fprintf(&report, "Échec [%s] %s\n", job.FailureCode, job.Failure)
+			if job.Failure != "" && (len(job.Events) == 0 || job.Events[len(job.Events)-1].Code == "") {
+				if job.FailureCode != "" {
+					fmt.Fprintf(&report, "Échec [%s] %s\n", job.FailureCode, job.Failure)
+				} else {
+					fmt.Fprintf(&report, "Échec %s\n", job.Failure)
+				}
 			}
 			return nil
 		})

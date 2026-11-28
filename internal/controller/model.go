@@ -12,6 +12,7 @@ type Migration struct {
 	ID                 string            `json:"id"`
 	Name               string            `json:"name"`
 	Source             string            `json:"source"`
+	SourcePlatform     string            `json:"sourcePlatform,omitempty"`
 	Target             string            `json:"target"`
 	Storage            string            `json:"storage"`
 	BudgetSeconds      int               `json:"budgetSeconds"`
@@ -80,10 +81,12 @@ type Job struct {
 }
 
 type Event struct {
-	At     time.Time `json:"at"`
-	Actor  string    `json:"actor"`
-	Step   string    `json:"step"`
-	Action string    `json:"action"`
+	At      time.Time `json:"at"`
+	Actor   string    `json:"actor"`
+	Step    string    `json:"step"`
+	Action  string    `json:"action"`
+	Code    string    `json:"code,omitempty"`
+	Message string    `json:"message,omitempty"`
 }
 
 type Phase struct {
@@ -154,6 +157,11 @@ type problem struct{ message string }
 func (e problem) Error() string { return e.message }
 
 func checkMigration(m *Migration) error {
+	switch m.SourcePlatform {
+	case "", "physical", "proxmox", "vmware", "hyperv", "other":
+	default:
+		return problem{"type de source invalide"}
+	}
 	m.Name, m.Source, m.Target, m.Storage = strings.TrimSpace(m.Name), strings.TrimSpace(m.Source), strings.TrimSpace(m.Target), strings.TrimSpace(m.Storage)
 	for _, field := range []string{m.Name, m.Source, m.Target, m.Storage} {
 		if field == "" || len(field) > 160 || strings.ContainsAny(field, "\r\n\x00") {
@@ -233,7 +241,11 @@ func (j *Job) enter(m *Migration, now time.Time) {
 	j.record(now, "controller", "", "completed")
 	switch j.Kind {
 	case "inventory":
-		m.Inventory = j.Metrics.Inventory
+		report := j.Metrics.Inventory
+		if report != nil && (m.Inventory == nil || m.Inventory.ObservedAt == nil ||
+			report.ObservedAt != nil && !report.ObservedAt.Before(*m.Inventory.ObservedAt)) {
+			m.Inventory = report
+		}
 	case "deploy":
 		m.AgentReady = true
 	case "precopy", "cutover":
@@ -267,17 +279,25 @@ func precopiedSourceMillis(events []Event) int64 {
 	return max(1, int64((end.Sub(begin)-1)/time.Millisecond)+1)
 }
 
-func (j *Job) fail(m *Migration, now time.Time, reason string) {
+func (j *Job) fail(m *Migration, now time.Time, code, reason string) {
 	if j.Kind == "precopy" && slices.ContainsFunc(j.Events, func(e Event) bool { return e.Step == "apply" && e.Action == "started" }) {
 		m.Generation, m.LastRehearsal = nil, nil
 	}
-	j.State, j.FinishedAt, j.Failure, m.ActiveJob = "failed", &now, reason, ""
-	j.record(now, "controller", workflows[j.Kind][j.Step].Key, "failed")
+	j.State, j.FinishedAt, m.ActiveJob = "failed", &now, ""
+	j.recordFailure(now, "failed", code, reason)
 }
 
-func (j *Job) requireReconciliation(now time.Time, reason string) {
-	j.State, j.Failure = "reconcile", reason
-	j.record(now, "controller", workflows[j.Kind][j.Step].Key, "interrupted")
+func (j *Job) requireReconciliation(now time.Time, code, reason string) {
+	j.State = "reconcile"
+	j.recordFailure(now, "interrupted", code, reason)
+}
+
+func (j *Job) recordFailure(now time.Time, action, code, reason string) {
+	j.FailureCode, j.Failure = code, reason
+	j.Events = append(j.Events, Event{
+		At: now, Actor: "controller", Step: workflows[j.Kind][j.Step].Key,
+		Action: action, Code: code, Message: reason,
+	})
 }
 
 func (j *Job) advance(m *Migration, now time.Time, actor string, marker *time.Time) error {

@@ -263,6 +263,15 @@
             "type": "integer",
             "minimum": 0
           },
+          "interfaceGuid": {
+            "type": "string"
+          },
+          "connectionName": {
+            "type": "string"
+          },
+          "pnpDeviceId": {
+            "type": "string"
+          },
           "description": {
             "type": "string"
           },

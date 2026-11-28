@@ -2,7 +2,34 @@
 
 Le contrôleur sert une interface en français et une API JSON sous `/v1`. Il suit les migrations Windows vers Proxmox, les générations vérifiées, les opérations et les décisions des opérateurs.
 
-La sélection des cibles par l’API Proxmox et les bascules de groupe à l’heure de Paris sont prévues dans la [feuille de route du pilote](architecture.md#feuille-de-route-du-pilote). Les étapes ci-dessous décrivent le parcours de bascule individuelle.
+Dans **Migrations**, sélectionner une ligne du tableau pour afficher les commandes et le suivi de la source. Les filtres permettent notamment d’isoler les opérations actives et les migrations à vérifier. Dans **Journal**, rechercher une opération par migration, identifiant ou code de diagnostic, puis ouvrir sa ligne pour consulter les événements ou télécharger le journal.
+
+Dans la fiche de migration, ouvrir **Informations de la migration → Inventaire Windows** pour consulter l’hôte, les interfaces réseau, les disques et leurs partitions, les volumes et les alertes de collecte. Les fiches qui contiennent un ancien résumé affichent ces détails à réception d’un nouveau rapport de l’agent.
+
+**Dernier relevé reçu** indique quand le contrôleur a obtenu cet inventaire. **Télécharger le JSON** exporte cet inventaire et les références de sa source. L’export indique si le relevé provient du mode simulation.
+
+Les bascules de groupe à l’heure de Paris sont prévues dans la [feuille de route du pilote](architecture.md#feuille-de-route-du-pilote). Les étapes ci-dessous décrivent le parcours de bascule individuelle.
+
+## Lire l’inventaire des hyperviseurs
+
+**Développé · Qualification sur hyperviseurs réels à terminer.** La lecture des VM, le choix de la cible et du stockage Proxmox et la demande de création d’une VM vide sont présents dans le code. Le sélecteur a été vérifié avec des réponses API simulées. La préparation du disque, la définition dans l’adaptateur et le parcours de réplication sur une cible réelle restent à valider. [Statut par fonctionnalité](architecture.md#état-des-fonctionnalités-au-28-novembre-2026)
+
+Avec un compte administrateur, ouvrir **Connexions**, ajouter un hyperviseur et choisir **Lire les VM**. **Configurer l’accès** permet de renseigner ou de remplacer les identifiants. **Retirer les identifiants** efface les identifiants stockés par le contrôleur et conserve la connexion. La lecture de l’inventaire reprend après configuration de nouveaux identifiants. Le contrôleur chiffre les identifiants avec la clé configurée par `MIGRATION_CONTROLLER_WINDOWS_PROFILE_KEY_FILE`.
+
+- **Proxmox VE**. Renseigner l’origine HTTPS du cluster, par exemple `https://pve.example:8006`, puis l’identifiant complet du jeton `utilisateur@pve!inventaire` et son secret. Accorder au compte et au jeton les droits de lecture sur les VM concernées, par exemple avec le rôle `PVEAuditor`. L’inventaire affiche les VM QEMU visibles, leur identifiant, leur nœud et leur état. [Guide d’administration de Proxmox VE](https://pve.proxmox.com/pve-docs/pve-admin-guide.pdf)
+- **VMware vCenter 7 à 9.1**. Renseigner l’origine HTTPS de vCenter et un compte disposant du rôle **Read-only** sur les objets à inventorier. Le contrôleur ouvre une session API, lit les VM visibles et termine la session. Il utilise l’API REST historique lorsque l’URL de session moderne est absente. [Documentation de l’API vSphere](https://developer.broadcom.com/xapis/vsphere-automation-api/latest/)
+
+Le contrôleur vérifie le certificat HTTPS de l’hyperviseur avec son magasin de confiance système. Pour un certificat émis par une autorité interne, ajouter cette autorité au magasin du système hébergeant le contrôleur. La lecture d’un hyperviseur réel requiert une session administrateur authentifiée.
+
+Dans **Nouvelle migration**, un administrateur peut ouvrir **Choisir ou créer une VM Proxmox**, sélectionner une connexion configurée et choisir une VM visible. Le formulaire préremplit **Cible Proxmox** au format `nœud / VM 127`. Ajuster le libellé pour qu’il corresponde exactement à la clé de cible dans la configuration de l’adaptateur, puis renseigner le stockage. La saisie manuelle reste disponible.
+
+Sur la même connexion, **Créer une VM sur cette connexion** propose les nœuds en ligne. Choisir le nœud et renseigner le VMID, le nom, les cœurs et la mémoire. Le jeton doit disposer du droit `VM.Allocate` sur la VM à créer. Le contrôleur attend la réussite de la tâche Proxmox avant de renseigner la cible. Si la tâche a été acceptée mais que son résultat tarde, **Vérifier la tâche** reprend la consultation depuis la fenêtre de création sans renvoyer la commande. La VM reste arrêtée et isolée. Préparer ensuite le disque système et la définition de cible dans l’adaptateur de migration.
+
+Une fois la VM choisie ou créée, **Stockages du nœud** propose les stockages actifs configurés pour les disques de VM, avec l’espace libre lorsque Proxmox le fournit. Choisir une entrée renseigne **Stockage cible**, qui reste modifiable. Le jeton doit disposer de `Datastore.Audit` ou `Datastore.AllocateSpace` sur les stockages à afficher. Pour un disque déjà préparé, choisir le stockage qui contient ce disque.
+
+Le champ **Type de source** décrit la machine dans l’inventaire. Renseigner le nom DNS ou l’adresse IP de Windows pour le déploiement et l’enrôlement. L’agent Windows assure l’inventaire, la capture et le transfert de chaque source, physique ou virtuelle, sans accès à son hyperviseur.
+
+Depuis **Connexions → Lire les VM**, choisir **Utiliser comme source** sur une VM VMware ou Proxmox pour ouvrir **Nouvelle migration** avec son nom d’inventaire et le type de source préremplis. Saisir l’adresse de Windows dans **Hôte Windows source**, puis choisir la destination. Pour une machine physique ou une VM Hyper-V, ouvrir directement **Nouvelle migration** et renseigner le type de source et l’adresse Windows.
 
 ## HTTPS des agents avec une autorité privée
 
@@ -153,6 +180,8 @@ Pour un périphérique VSS qui expose réellement un cluster de moins que la par
 
 ## Décisions et reprise
 
+Le **Journal des opérations** conserve le code de diagnostic et le message de chaque étape en échec ou interrompue. Une reprise réussie retire l’alerte de la tâche active et conserve ces événements dans le journal Web et son export texte. Les codes connus des adaptateurs sont traduits par le contrôleur. Le journal technique de systemd utilise les identifiants de tâche et de phase pour retrouver les entrées correspondantes.
+
 - Le chronomètre de la bascule commence à l’acceptation de la demande par le serveur. La durée s’arrête après confirmation de la mise en trafic. Saisir les heures de la dernière transaction source et de la première transaction cible pour calculer séparément l’interruption côté client.
 - Une étape interrompue pendant un redémarrage, ou un échec lors d’un transfert, d’une application, d’une vérification ou d’une opération VM, passe à **À réconcilier**. Vérifier l’état de l’agent, du récepteur et de la VM avant d’autoriser la réexécution. Retenter le transfert de la même tâche réutilise son delta existant. Une tâche en attente de confirmation conserve sa position.
 - En cas d’échec après l’isolement de la source et avant l’ouverture des écritures cible, le parcours de retour demande d’isoler la cible puis de rétablir la source. Après l’ouverture des écritures cible, une réconciliation des données est requise.
@@ -168,7 +197,7 @@ La commande d’installation Linux crée la clé des profils dans `/etc/migratio
 1. Dans la configuration du job, choisir **Ajouter une machine** et saisir le nom DNS ou l’adresse IP de la VM source. Ajouter les autres machines du lot de la même façon. Une machine déjà enrôlée peut être sélectionnée dans la liste des sources.
 2. Dans **Compte administrateur local Windows**, garder **Hériter du profil par défaut**, sélectionner un profil enregistré ou renseigner un nom d’utilisateur et un mot de passe pour le job. Toutes les VM du lot héritent de ce choix. Pour un compte différent sur une VM, choisir **Utiliser un compte spécifique** sur sa ligne. Le récapitulatif indique le compte effectif par VM et masque le mot de passe.
 3. Lancer **Déployer l’agent**. Le contrôleur vérifie l’accès SMB à `ADMIN$`, contrôle le SHA-256 du paquet approuvé et copie `MigrationAgent-Setup.exe`. La phase `install_agent` déclenche l’installation silencieuse par un mécanisme sans WinRM, à qualifier sur les accès déjà autorisés. Le déploiement conserve les paramètres du pare-feu, de l’UAC, des stratégies et des partages Windows. Seuls le service, les fichiers et la configuration de l’agent sont ajoutés durablement. Le paquet temporaire est supprimé à la fin de l’opération.
-4. Suivre le résultat par VM. Si les accès existants empêchent la copie ou le lancement, l’interface indique l’étape bloquée. L’opérateur peut corriger le compte et relancer la VM concernée, ou installer localement le même EXE. La machine devient disponible comme source après l’enrôlement de l’agent et la remontée de son inventaire.
+4. Suivre le résultat par VM. Si les accès existants empêchent la copie ou le lancement, l’interface indique l’étape bloquée. L’opérateur peut corriger le compte et relancer la VM concernée, ou installer localement le même EXE. La machine devient disponible comme source après l’enrôlement de l’agent et la remontée de son inventaire. Après une interruption pendant la vérification de l’enrôlement HTTPS, reprendre cette étape depuis l’interface. Le contrôleur attend le rapport authentifié de l’agent sans demander à nouveau le compte Windows.
 
 Un administrateur configure les profils réutilisables et désigne le profil par défaut. Le mot de passe du profil est chiffré côté serveur et sa clé est conservée hors de la base. Les tâches référencent le profil, les saisies ponctuelles sont temporaires et les mots de passe sont exclus des réponses de l’API, de l’audit et des journaux.
 

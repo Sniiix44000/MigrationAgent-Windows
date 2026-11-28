@@ -14,13 +14,20 @@ let refreshing = false;
 let requestKeys = new Map();
 let latestSnapshot = '';
 let latestDetail = '';
+let latestList = '';
+let latestToolbar = '';
+let latestHistory = '';
 let detailMigration = '';
+const journalPageSize = 30;
+let journalLimit = journalPageSize;
 let editing = '';
 let deploymentRetry = null;
 const batchRefusals = new Map();
 let windowsProfiles = { profiles: [], defaultProfileId: '' };
 
 const allowed = role => model.role === 'admin' || model.role === role;
+const needsWindowsCredentials = (job, phase) => job.kind === 'deploy' && !model.simulation &&
+  (!model.enrollment || phase.key !== 'verify_enrollment') && !job.windowsProfileId;
 const date = value => new Intl.DateTimeFormat('fr-FR', { dateStyle: 'short', timeStyle: 'medium' }).format(new Date(value));
 const duration = seconds => {
   const n = Math.max(0, Math.floor(seconds));
@@ -107,20 +114,63 @@ function showPage() {
   if (connections && !$('connections-list').childElementCount) loadConnections();
 }
 
-const platformLabels = { proxmox: 'Proxmox VE', vmware: 'VMware', hyperv: 'Hyper‑V' };
+const platformLabels = { proxmox: 'Proxmox VE', vmware: 'VMware vCenter', hyperv: 'Hyper‑V' };
+const sourceLabels = { ...platformLabels, physical: 'Machine physique', other: 'Autre hyperviseur' };
+let savedConnections = [];
 
 async function loadConnections() {
   const list = $('connections-list');
   list.innerHTML = '<p class="empty" role="status">Chargement…</p>';
   try {
-    const connections = await api('/connections');
-    list.innerHTML = connections.map(connection =>
+    savedConnections = await api('/connections');
+    list.innerHTML = savedConnections.map(connection =>
       '<div class="row"><strong>' + html(connection.name) + '</strong><span>' + html(connection.endpoint) +
       (connection.hasCredentials ? '<small>Compte enregistré</small>' : '') +
-      '</span><span class="pill">' + html(platformLabels[connection.platform]) + '</span></div>'
+      '</span><span class="pill">' + html(platformLabels[connection.platform]) + '</span>' +
+      '<div class="actions">' +
+      (connection.platform === 'hyperv' ? '' :
+        '<button type="button" data-inventory="' + html(connection.id) + '">Lire les VM</button>' +
+        (model.windowsProfiles ? '<button type="button" data-connection-credentials="' + html(connection.id) + '">Configurer l’accès</button>' : '')) +
+      (connection.hasCredentials ? '<button type="button" data-remove-credentials="' + html(connection.id) + '">Retirer les identifiants</button>' : '') +
+      '</div></div>'
     ).join('') || '<p class="empty">Aucune connexion enregistrée.</p>';
   } catch (failure) {
     list.innerHTML = '<p class="error" role="alert">' + html(failure.message) + '</p>';
+  }
+}
+
+async function showConnectionInventory(connection) {
+  const dialog = $('inventory-dialog');
+  const status = $('inventory-status');
+  const list = $('inventory-list');
+  const request = new AbortController();
+  const abort = () => request.abort();
+  dialog.addEventListener('close', abort, { once: true });
+  $('inventory-title').textContent = 'Inventaire des VM · ' + connection.name;
+  status.textContent = 'Lecture de l’inventaire…';
+  list.replaceChildren();
+  dialog.showModal();
+  try {
+    const machines = await api('/connections/' + encodeURIComponent(connection.id) + '/inventory', { signal: request.signal });
+    if (!dialog.open || request.signal.aborted) return;
+    status.textContent = machines.length ? machines.length + ' VM visibles' : 'Aucune VM visible avec ces droits.';
+    const labels = { running: 'En marche', stopped: 'Arrêtée', POWERED_ON: 'En marche', POWERED_OFF: 'Arrêtée', SUSPENDED: 'Suspendue' };
+    list.innerHTML = machines.map((vm, index) =>
+      '<div class="row"><strong>' + html(vm.name || vm.id) + '</strong><span>' + html(vm.id) +
+      (vm.node ? '<small>' + html(vm.node) + '</small>' : '') +
+      '</span><div>' + html(labels[vm.status] || vm.status) +
+      (allowed('replicate') ? '<div class="actions"><button type="button" data-source-vm="' + index +
+        '">Utiliser comme source</button></div>' : '') + '</div></div>'
+    ).join('');
+    for (const button of list.querySelectorAll('[data-source-vm]')) {
+      button.addEventListener('click', () => {
+        const vm = machines[Number(button.dataset.sourceVm)];
+        dialog.close();
+        migrationDialog(undefined, { platform: connection.platform, name: vm.name });
+      });
+    }
+  } catch (failure) {
+    if (dialog.open && !request.signal.aborted) status.textContent = failure.message;
   }
 }
 
@@ -200,17 +250,45 @@ const searchText = value => value.toLocaleLowerCase('fr').normalize('NFD').repla
 
 function renderMigrationList() {
   const query = searchText($('migration-filter').value.trim());
+  const filter = $('migration-state').value;
   const jobsByID = new Map(model.jobs.map(job => [job.id, job]));
-  const matches = model.migrations.filter(m => [m.name, m.source, m.target].some(value => searchText(value).includes(query)));
-  $('migration-search').hidden = model.migrations.length < 2 && !query;
-  $('list').innerHTML = matches.map(m => {
-    const job = jobsByID.get(m.activeJob);
-    const status = job ? jobs[job.kind] + ' · ' + statuses[job.state] :
-      m.productionOnTarget ? 'En service sur la cible' : m.generation ? 'Génération vérifiée' : 'Prête à préparer';
-    return '<button type="button" class="item' + (m.id === selected ? ' selected' : '') + '" aria-pressed="' + (m.id === selected) + '" data-select="' + html(m.id) +
-      '">' + html(m.name) + '<small>' + html(status) + '</small></button>';
-  }).join('') || '<p class="empty" role="status">' +
-    (query ? 'Aucune migration ne correspond à la recherche.' : 'Aucune migration enregistrée.') + '</p>';
+  const lastJobs = new Map();
+  for (const job of model.jobs) {
+    if (!lastJobs.has(job.migrationId)) lastJobs.set(job.migrationId, job);
+  }
+  const matches = model.migrations.filter(m => {
+    const job = jobsByID.get(m.activeJob) ?? lastJobs.get(m.id);
+    const needsAttention = m.inventory?.compatible === false || ['failed', 'reconcile', 'waiting'].includes(job?.state);
+    const group = { active: Boolean(m.activeJob), attention: needsAttention, verified: Boolean(m.generation), target: m.productionOnTarget };
+    return (!filter || group[filter]) && [m.name, m.source, m.target, m.storage].some(value => searchText(value).includes(query));
+  });
+  const count = matches.length + (matches.length === 1 ? ' migration' : ' migrations');
+  if ($('migration-count').textContent !== count) $('migration-count').textContent = count;
+  const rows = matches.map(m => {
+    const active = jobsByID.get(m.activeJob);
+    const last = active ?? lastJobs.get(m.id);
+    const status = active ? statuses[active.state] : m.productionOnTarget ? 'En service sur la cible' :
+      m.inventory?.compatible === false ? 'Incompatible' : last?.state === 'failed' ? 'Échec' :
+      m.generation ? 'Génération vérifiée' : 'À préparer';
+    const state = active?.state ?? (status === 'Incompatible' || status === 'Échec' ? 'failed' :
+      m.productionOnTarget || m.generation ? 'succeeded' : '');
+    const selectedRow = m.id === selected;
+    return '<tr class="' + (selectedRow ? 'selected' : '') + '" data-row="' + html(m.id) + '">' +
+      '<th scope="row"><button type="button" class="row-name" aria-pressed="' + selectedRow + '" data-select="' + html(m.id) + '">' +
+      html(m.name) + '</button></th><td>' + html(m.source) + '</td><td>' + html(m.target) +
+      '<small>' + html(m.storage) + '</small></td><td><span class="pill ' + html(state) + '">' + html(status) +
+      '</span></td><td>' + (last ? html(jobs[last.kind]) + '<small>' + html(date(last.startedAt)) + '</small>' : '—') +
+      '</td><td>' + (m.nextCopyAt && !m.productionOnTarget ? html(date(m.nextCopyAt)) : '—') + '</td></tr>';
+  }).join('');
+  const markup = rows ? '<table><thead><tr><th scope="col">Migration</th><th scope="col">Source</th><th scope="col">Cible / stockage</th>' +
+    '<th scope="col">État</th><th scope="col">Dernière opération</th><th scope="col">Prochaine précopie</th></tr></thead><tbody>' + rows + '</tbody></table>' :
+    '<p class="empty" role="status">' + (query || filter ? 'Aucune migration ne correspond aux filtres.' : 'Aucune migration enregistrée.') + '</p>';
+  if (markup !== latestList) {
+    const focusedID = document.activeElement?.dataset.select;
+    $('list').innerHTML = markup;
+    if (focusedID) [...$('list').querySelectorAll('[data-select]')].find(item => item.dataset.select === focusedID)?.focus({ preventScroll: true });
+    latestList = markup;
+  }
   return jobsByID;
 }
 
@@ -223,79 +301,171 @@ function render() {
   const active = jobsByID.get(migration?.activeJob);
   const latest = active ?? model.jobs.find(job => job.migrationId === selected);
   const operation = latest ? operationProgress(latest) : null;
-  const detailMarkup = migration ? detail(migration, active, operation) : '<p class="empty">Créez une migration pour définir votre source Windows et votre cible Proxmox.</p>';
+  const toolbarMarkup = migration ? migrationCommands(migration, active) : '';
+  $('migration-toolbar').hidden = !toolbarMarkup;
+  if (toolbarMarkup !== latestToolbar) {
+    $('migration-toolbar').innerHTML = toolbarMarkup;
+    latestToolbar = toolbarMarkup;
+  }
+  const detailMarkup = migration ? detail(migration, operation) : '<p class="empty">Créez une migration pour définir votre source Windows et votre cible Proxmox.</p>';
   if (detailMarkup !== latestDetail) {
     const panel = $('detail');
     const opened = detailMigration === selected ? new Set([...panel.querySelectorAll('details[open]')].map(element => element.dataset.panel)) : new Set();
     panel.innerHTML = detailMarkup;
-    panel.querySelectorAll('details[data-panel]').forEach(element => { element.open = opened.has(element.dataset.panel); });
+    panel.querySelectorAll('details[data-panel]').forEach(element => {
+      if (detailMigration === selected) element.open = opened.has(element.dataset.panel);
+    });
     latestDetail = detailMarkup;
     detailMigration = selected;
   }
   const announcement = operation ? [migration.name, jobs[latest.kind], statuses[latest.state], operation.summary, operation.current?.label].filter(Boolean).join(' · ') : '';
   if ($('operation-status').textContent !== announcement) $('operation-status').textContent = announcement;
+  renderJournal();
+  tick();
+}
+
+function renderJournal() {
   const labelFor = id => model.migrations.find(m => m.id === id)?.name ?? id;
+  const query = searchText($('journal-filter').value.trim());
+  const state = $('journal-state').value;
+  const matches = model.jobs.filter(j => (!state || j.state === state) &&
+    [j.id, labelFor(j.migrationId), jobs[j.kind], j.failureCode, ...j.events.map(e => e.code)]
+      .some(value => value && searchText(value).includes(query)));
   const opened = new Set([...$('history').querySelectorAll('details[open]')].map(element => element.dataset.job));
-  const operationHistory = model.jobs.slice(0, 30).map(j => {
+  const operationHistory = matches.slice(0, journalLimit).map(j => {
     const label = key => model.workflows[j.kind].find(phase => phase.key === key)?.label ?? '';
     return '<details class="journal-entry" data-job="' + html(j.id) + '"' + (opened.has(j.id) ? ' open' : '') +
       '><summary><span class="journal-operation"><strong>' + html(jobs[j.kind]) + '</strong><small>' +
       html(labelFor(j.migrationId)) + '</small></span><time datetime="' + html(j.startedAt) + '">' +
       html(date(j.startedAt)) + '</time>' + badge(j) + '</summary><div class="entry-content"><ol>' +
       j.events.map(e => '<li><time>' + html(date(e.at)) + '</time> · ' + html(events[e.action] ?? e.action) +
-        (e.step ? ' · ' + html(label(e.step)) : '') + ' · ' + html(e.actor) + '</li>').join('') +
+        (e.step ? ' · ' + html(label(e.step)) : '') + ' · ' + html(e.actor) +
+        (e.code ? ' · <code>' + html(e.code) + '</code> · ' + html(e.message) : '') + '</li>').join('') +
       '</ol><a href="/v1/jobs/' + encodeURIComponent(j.id) + '/log">Télécharger le journal</a></div></details>';
   }).join('');
-  const settingHistory = [...(model.audit ?? [])].reverse().map(e => '<div class="row"><strong>' +
+  const settingHistory = query || state ? '' : [...(model.audit ?? [])].reverse().map(e => '<div class="row"><strong>' +
     html(({ migration_created: 'Migration créée', migration_updated: 'Paramètres modifiés',
       agent_enrolled: 'Agent enrôlé', agent_revoked: 'Enrôlement retiré' })[e.action] ?? e.action) + '</strong><span>' +
     html(labelFor(e.step)) + ' · ' + html(e.actor) + '</span><time datetime="' + html(e.at) + '">' + html(date(e.at)) + '</time></div>').join('');
-  $('history').innerHTML = (operationHistory || '<p class="empty">Aucune opération enregistrée.</p>') +
+  const empty = query || state ? 'Aucune opération ne correspond aux filtres.' : 'Aucune opération enregistrée.';
+  const markup = (operationHistory || '<p class="empty">' + empty + '</p>') +
     (settingHistory ? '<section class="journal-settings"><h2>Modifications des migrations et des agents</h2>' + settingHistory + '</section>' : '');
-  tick();
+  if (markup !== latestHistory) {
+    $('history').innerHTML = markup;
+    latestHistory = markup;
+  }
+  $('journal-more').hidden = matches.length <= journalLimit;
 }
 
-function detail(m, active, operation) {
+function migrationCommands(m, active) {
   const locked = Boolean(active || m.productionOnTarget || m.sourceFenced);
+  const incompatible = m.inventory?.compatible === false;
   const prepared = Boolean(m.generation);
   const rehearsed = Boolean(m.lastRehearsal && m.lastRehearsal.seconds <= m.budgetSeconds);
   const maintenance = [
     allowed('replicate') && button('Paramètres', 'edit', '', locked),
     allowed('replicate') && button('Collecter l’inventaire', 'inventory', '', Boolean(active)),
-    allowed('deploy') && button('Déployer l’agent', 'deploy', '', locked),
+    allowed('deploy') && (!model.enrollment || !m.agentReady) && button('Déployer l’agent', 'deploy', '', locked),
     allowed('deploy') && model.enrollment && !m.agentReady && button('Préparer l’installation locale', 'agent-config', '', locked),
     allowed('deploy') && model.enrollment && m.agentReady && button('Retirer l’enrôlement', 'agent-revoke', '', Boolean(active)),
   ].filter(Boolean).join('');
   const actions = [
-    allowed('replicate') && button('Lancer la précopie', 'precopy', prepared ? '' : 'primary', locked),
-    allowed('replicate') && button('Répéter', 'rehearsal', prepared && !rehearsed ? 'primary' : '', locked || !prepared),
-    allowed('cutover') && button('Basculer la VM', 'cutover', 'danger', locked || !prepared || !rehearsed),
+    allowed('replicate') && button('Lancer la précopie', 'precopy', prepared ? '' : 'primary', locked || incompatible),
+    allowed('replicate') && button('Répéter', 'rehearsal', prepared && !rehearsed ? 'primary' : '', locked || incompatible || !prepared),
+    allowed('cutover') && button('Basculer la VM', 'cutover', 'danger', locked || incompatible || !prepared || !rehearsed),
     allowed('cutover') && m.sourceFenced && !m.productionOnTarget && button('Retour à la source', 'rollback', 'danger', Boolean(active)),
   ].filter(Boolean).join('');
+  const hint = incompatible ? m.inventory.reasons?.join(' ') || 'L’inventaire est incompatible avec le pilote.' :
+    allowed('cutover') && !locked && (!prepared || !rehearsed) ?
+      'Bascule disponible après une précopie vérifiée et une répétition dans le budget.' : '';
+  return '<strong>' + html(m.name) + '</strong>' + (actions ? '<div class="actions">' + actions + '</div>' : '') +
+    (maintenance ? '<details class="command-menu"><summary>Paramètres et agent</summary><div class="actions">' +
+      maintenance + '</div></details>' : '') +
+    (hint ? '<small class="command-hint">' + html(hint) + '</small>' : '');
+}
+
+function inventorySections(data) {
+  if (!data) return '<p class="info-note">Les détails seront disponibles après un nouveau rapport de l’agent Windows.</p>';
+  const fields = entries => '<div class="metrics">' + entries.map(([name, value]) => metric(name, value)).join('') + '</div>';
+  const list = values => values?.join(', ') || '—';
+  const yesNo = value => value == null ? '—' : value ? 'Oui' : 'Non';
+  const row = (title, entries, nested = '') => '<div class="inventory-entry"><h4>' + html(title) + '</h4>' + fields(entries) + nested + '</div>';
+  const section = (key, title, body) => '<details class="inventory-section" data-panel="inventory-' + key + '"><summary>' + title +
+    '</summary>' + (body || '<p class="info-note">Aucune donnée remontée.</p>') + '</details>';
+  const host = data.host || {};
+  const volumes = data.volumes || [];
+  const volumeName = volume => volume.driveLetter ? volume.driveLetter.replace(/:$/, '') + ':' : volume.label || volume.path || 'Volume sans lettre';
+  const volumesByID = new Map(volumes.filter(volume => volume.objectId).map(volume => [volume.objectId, volumeName(volume)]));
+  const network = (data.networkAdapters || []).map(adapter => row(adapter.description || 'Interface ' + adapter.interfaceIndex, [
+    ['Adresse MAC', adapter.macAddress || '—'], ['Nom de connexion Windows', adapter.connectionName || '—'],
+    ['Index d’interface (ifIndex)', adapter.interfaceIndex ?? '—'], ['GUID d’interface', adapter.interfaceGuid || '—'],
+    ['ID de périphérique PnP', adapter.pnpDeviceId || '—'], ['IP activé', yesNo(adapter.ipEnabled)],
+    ['DHCP', yesNo(adapter.dhcpEnabled)], ['Adresses IP', list(adapter.addresses)], ['Masques ou préfixes', list(adapter.subnets)],
+    ['Passerelles', list(adapter.gateways)], ['Serveurs DNS', list(adapter.dnsServers)], ['Suffixe DNS', adapter.dnsSuffix || '—']
+  ])).join('');
+  const partitions = new Map();
+  for (const partition of data.partitions || []) {
+    if (!partitions.has(partition.diskNumber)) partitions.set(partition.diskNumber, []);
+    partitions.get(partition.diskNumber).push(row('Partition ' + partition.number, [
+      ['Taille', bytes(partition.size)], ['Décalage (octets)', partition.offset],
+      ['Type', partition.gptType || (partition.mbrType ? 'MBR 0x' + partition.mbrType.toString(16) : '—')],
+      ['Attributs', list([partition.isEfi && 'EFI', partition.isSystem && 'Système', partition.isBoot && 'Démarrage',
+        partition.isHidden && 'Masquée', partition.isActive && 'Active'].filter(Boolean))],
+      ['Points de montage', list(partition.accessPaths)],
+      ['Volumes', list(partition.volumeIds?.map(id => volumesByID.get(id) || id))]
+    ]));
+  }
+  const disks = (data.disks || []).map(disk => {
+    const diskPartitions = partitions.get(disk.number) || [];
+    partitions.delete(disk.number);
+    return row('Disque ' + disk.number + (disk.friendlyName ? ' · ' + disk.friendlyName : ''), [
+      ['Capacité', bytes(disk.size)], ['Partitionnement', { 0: 'RAW', 1: 'MBR', 2: 'GPT' }[disk.partitionStyle] || '—'],
+      ['Bus', { 1: 'SCSI', 3: 'ATA', 7: 'USB', 8: 'RAID', 9: 'iSCSI', 10: 'SAS', 11: 'SATA', 14: 'Virtuel', 17: 'NVMe' }[disk.busType] || disk.busType],
+      ['Secteur logique', bytes(disk.logicalSectorSize)], ['Secteur physique', bytes(disk.physicalSectorSize)],
+      ['En ligne', yesNo(!disk.isOffline)], ['Lecture seule', yesNo(disk.isReadOnly)],
+      ['Système', yesNo(disk.isSystem)], ['Démarrage', yesNo(disk.isBoot)]
+    ], diskPartitions.length ? '<div class="inventory-partitions">' + diskPartitions.join('') + '</div>' : '');
+  });
+  for (const [number, entries] of partitions) {
+    disks.push('<div class="inventory-entry"><h4>Disque ' + html(number) + '</h4>' + entries.join('') + '</div>');
+  }
+  const volumeRows = volumes.map(volume => row(volumeName(volume), [
+    ['Libellé', volume.label || '—'], ['Système de fichiers', volume.fileSystem || '—'], ['Capacité', bytes(volume.size)],
+    ['Espace libre', bytes(volume.sizeRemaining)]
+  ])).join('');
+  const issues = (data.issues || []).map(issue => '<li>' + html([issue.section, issue.code, issue.message].filter(Boolean).join(' · ')) + '</li>').join('');
+  return section('host', 'Hôte Windows', fields([
+    ['Version', host.windowsVersion || '—'], ['Build', host.windowsBuild || '—'],
+    ['Type détecté', { physical: 'Physique', virtual: 'Virtuel', unknown: 'Indéterminé' }[host.machineType] || '—'],
+    ['Constructeur', host.manufacturer || '—'], ['Modèle', host.model || '—'], ['Hyperviseur détecté', yesNo(host.hypervisorPresent)]
+  ])) + section('network', 'Réseau', network) +
+    section('disks', 'Disques et partitions', disks.join('')) + section('volumes', 'Volumes Windows', volumeRows) +
+    (issues ? section('issues', 'Alertes de collecte', '<ul>' + issues + '</ul>') : '');
+}
+
+function detail(m, operation) {
   const generation = m.generation;
   const inventory = m.inventory;
   const operationMarkup = operation ? task(operation, m) : '';
-  const inventoryDetails = inventory ? '<section class="info-group"><h3>Inventaire Windows</h3><div class="metrics">' +
-    metric('Système source', inventory.windows) +
-      metric('Disque Windows', bytes(inventory.diskBytes)) + metric('Compatibilité pilote', inventory.compatible ? 'Vérifiée' : 'À corriger') + '</div>' +
-      (inventory.reasons?.length ? '<p class="info-note">' + html(inventory.reasons.join(' ')) + '</p>' : '') + '</section>' : '';
+  const inventoryDetails = inventory ? '<section class="info-group"><div class="section-head"><h3>Inventaire Windows</h3>' +
+    '<a href="/v1/migrations/' + encodeURIComponent(m.id) + '/inventory">Télécharger le JSON</a></div><div class="metrics">' +
+    metric('Système source', inventory.windows) + metric('Architecture', inventory.architecture || '—') +
+      metric('Disque Windows', bytes(inventory.diskBytes)) + metric('Compatibilité pilote', inventory.compatible ? 'Vérifiée' : 'À corriger') +
+      metric('Dernier relevé reçu', inventory.observedAt ? date(inventory.observedAt) : 'Date inconnue') + '</div>' +
+      (inventory.reasons?.length ? '<p class="info-note">' + html(inventory.reasons.join(' ')) + '</p>' : '') +
+      inventorySections(inventory.details) + '</section>' : '';
   const generationVolumes = generation && generation.jobId !== operation?.job.id ? volumeMetrics(generation.metrics) : '';
   const generationDetails = generationVolumes ?
     '<section class="info-group"><h3>Dernière génération vérifiée</h3><div class="metrics">' + generationVolumes + '</div></section>' : '';
   const generationAge = generation ? '<div class="metric"><span>Âge de la génération vérifiée</span><strong><time data-start="' +
     html(generation.at) + '"></time></strong></div>' : '';
   const nextCopy = m.nextCopyAt && !m.productionOnTarget ? '<p class="info-note">Prochaine précopie le ' + html(date(m.nextCopyAt)) + '</p>' : '';
-  const toolbar = !active && (actions || maintenance) ? '<div class="migration-commands">' +
-    (actions ? '<div class="actions">' + actions + '</div>' : '') +
-    (allowed('cutover') && !locked && (!prepared || !rehearsed) ?
-      '<p class="info-note">La bascule requiert une précopie vérifiée et une répétition dans le budget.</p>' : '') +
-    (maintenance ? '<details class="maintenance" data-panel="maintenance"><summary>Paramètres et agent</summary><div class="actions">' +
-      maintenance + '</div></details>' : '') + '</div>' : '';
   return '<div class="detail-head"><h2>' + html(m.name) + '</h2><dl class="route">' +
-    '<div><dt>Source Windows</dt><dd>' + html(m.source) + '</dd></div>' +
+    '<div><dt>Source Windows</dt><dd>' + html(m.source) +
+    (m.sourcePlatform ? '<small>' + html(sourceLabels[m.sourcePlatform]) + '</small>' : '') + '</dd></div>' +
     '<div><dt>Cible Proxmox</dt><dd>' + html(m.target) + '<small>' + html(m.storage) + '</small></dd></div></dl></div>' +
-    toolbar + operationMarkup +
-    '<details class="migration-information" data-panel="information"><summary>Informations de la migration</summary>' +
+    operationMarkup +
+    '<details class="migration-information" data-panel="information"' + (!operation && inventory ? ' open' : '') + '><summary>Informations de la migration</summary>' +
     '<div class="metrics">' + metric('Budget de coupure', duration(m.budgetSeconds)) +
     metric('Dernière génération', generation ? date(generation.at) : 'En attente') + generationAge +
     metric('Dernière répétition', m.lastRehearsal ? duration(m.lastRehearsal.seconds) : 'En attente') + '</div>' +
@@ -344,7 +514,7 @@ function task(operation, migration) {
   }
   if (j.state === 'reconcile' && allowed(role)) {
     decision = '<div class="decision"><p>L’exécution a été interrompue. Vérifiez l’état externe avant de relancer cette étape.</p>' +
-      button(j.kind === 'deploy' && !model.simulation ? 'Ressaisir le compte et reprendre' : 'Relancer après vérification', 'retry') +
+      button(needsWindowsCredentials(j, phase) ? 'Ressaisir le compte et reprendre' : 'Relancer après vérification', 'retry') +
       button(abortLabel, 'abort', 'danger') + '</div>';
   }
   const source = j.sourceLastSuccess ? new Date(j.sourceLastSuccess) : null;
@@ -375,7 +545,7 @@ function post(path, body, headers = {}) {
   return api(path, { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body) });
 }
 
-async function submit(action) {
+async function submit(action, reportFailure = error) {
   if (pending) return;
   pending = true;
   error();
@@ -385,7 +555,7 @@ async function submit(action) {
   finally {
     pending = false;
     await reload(true);
-    if (failed) error(failed);
+    if (failed) reportFailure(failed);
   }
 }
 
@@ -403,18 +573,281 @@ async function start(kind, credentials, migrationID = selected, windowsProfileId
   }
 }
 
-function migrationDialog(m) {
+let targetLookup;
+
+function resetTargetLookup() {
+  targetLookup?.abort();
+  clearPickedTarget();
+  resetStorageLookup();
+  $('migration-target-vm').replaceChildren(new Option('Sélectionner une VM', ''));
+  $('migration-target-vm').disabled = true;
+  targetLookup = new AbortController();
+  return targetLookup.signal;
+}
+
+const targetPicker = $('migration-target-picker');
+const targetConnection = $('migration-target-connection');
+const targetVM = $('migration-target-vm');
+const targetStatus = $('migration-target-status');
+const createTarget = $('migration-target-create');
+const createVMDialog = $('proxmox-create-dialog');
+const createVMForm = $('proxmox-create-form');
+const createVMStatus = $('proxmox-create-status');
+const createVMSubmit = createVMForm.querySelector('[type="submit"]');
+const createVMClose = createVMForm.querySelector('[data-close]');
+const createVMFields = $('proxmox-create-fields');
+const createVMCheck = $('proxmox-create-check');
+const createVMNode = createVMForm.elements.node;
+let creationNodes;
+let creation;
+const targetStorage = $('migration-target-storage');
+const storageStatus = $('migration-storage-status');
+const migrationForm = $('migration-form');
+const migrationModal = $('migration-dialog');
+const migrationSubmit = $('migration-submit');
+const migrationClose = migrationForm.querySelector('[data-close]');
+const migrationError = $('migration-error');
+let storageLookup;
+let targetFromPicker = '';
+let storageFromPicker = '';
+
+function clearPickedTarget() {
+  if (targetFromPicker && migrationForm.elements.target.value === targetFromPicker) {
+    migrationForm.elements.target.value = '';
+  }
+  targetFromPicker = '';
+}
+
+function resetStorageLookup() {
+  storageLookup?.abort();
+  if (storageFromPicker && migrationForm.elements.storage.value === storageFromPicker) {
+    migrationForm.elements.storage.value = '';
+  }
+  storageFromPicker = '';
+  targetStorage.replaceChildren(new Option('Sélectionner un stockage', ''));
+  targetStorage.disabled = true;
+  storageStatus.textContent = '';
+}
+
+async function loadTargetStorages(connection, node) {
+  resetStorageLookup();
+  if (!connection || !node || model.simulation) return;
+  storageLookup = new AbortController();
+  const { signal } = storageLookup;
+  storageStatus.textContent = 'Lecture des stockages de ' + node + '…';
+  try {
+    const path = '/connections/' + encodeURIComponent(connection) + '/nodes/' + encodeURIComponent(node) + '/storages';
+    const storages = await api(path, { signal });
+    if (signal.aborted) return;
+    for (const storage of storages) {
+      const capacity = storage.freeBytes == null ? '' : ' · ' + bytes(storage.freeBytes) + ' libres';
+      targetStorage.add(new Option(storage.id + capacity, storage.id));
+    }
+    targetStorage.disabled = !storages.length;
+    storageStatus.textContent = storages.length ? '' : 'Aucun stockage actif pour les disques de VM sur ce nœud.';
+  } catch (failure) {
+    if (!signal.aborted) storageStatus.textContent = failure.message;
+  }
+}
+
+targetStorage.addEventListener('change', () => {
+  if (targetStorage.value || storageFromPicker) migrationForm.elements.storage.value = targetStorage.value;
+  storageFromPicker = targetStorage.value;
+});
+migrationForm.elements.storage.addEventListener('input', () => {
+  storageFromPicker = '';
+  targetStorage.value = '';
+});
+migrationForm.elements.target.addEventListener('input', () => {
+  targetFromPicker = '';
+  targetVM.value = '';
+  resetStorageLookup();
+});
+
+targetPicker.addEventListener('toggle', async () => {
+  if (!targetPicker.open || !$('migration-dialog').open || editing || !targetConnection.disabled) return;
+  const signal = resetTargetLookup();
+  targetConnection.replaceChildren(new Option('Sélectionner une connexion', ''));
+  targetConnection.disabled = true;
+  createTarget.disabled = true;
+  targetStatus.textContent = 'Chargement des connexions…';
+  try {
+    const connections = await api('/connections', { signal });
+    if (signal.aborted) return;
+    const available = connections.filter(connection => connection.platform === 'proxmox' && connection.hasCredentials);
+    for (const connection of available) targetConnection.add(new Option(connection.name, connection.id));
+    targetConnection.disabled = available.length === 0;
+    targetStatus.textContent = available.length ? '' : 'Configurez un accès API Proxmox dans Connexions.';
+  } catch (failure) {
+    if (!signal.aborted) targetStatus.textContent = failure.message;
+  }
+});
+
+targetConnection.addEventListener('change', async () => {
+  const signal = resetTargetLookup();
+  const id = targetConnection.value;
+  createTarget.disabled = !id || model.simulation;
+  targetStatus.textContent = id ? 'Lecture de l’inventaire…' : '';
+  if (!id) return;
+  try {
+    const machines = await api('/connections/' + encodeURIComponent(id) + '/inventory', { signal });
+    if (signal.aborted) return;
+    for (const vm of machines) {
+      const target = (vm.node || 'Proxmox') + ' / VM ' + vm.id;
+      const option = new Option(vm.name ? `${vm.name} (${target})` : target, target);
+      option.dataset.node = vm.node || '';
+      targetVM.add(option);
+    }
+    targetVM.disabled = machines.length === 0;
+    targetStatus.textContent = machines.length ? '' : 'Aucune VM visible avec ces droits.';
+  } catch (failure) {
+    if (!signal.aborted) targetStatus.textContent = failure.message;
+  }
+});
+
+targetVM.addEventListener('change', () => {
+  if (!targetVM.value) {
+    clearPickedTarget();
+    resetStorageLookup();
+    return;
+  }
+  targetFromPicker = migrationForm.elements.target.value = targetVM.value;
+  loadTargetStorages(targetConnection.value, targetVM.selectedOptions[0].dataset.node);
+  targetStatus.textContent = 'Vérifiez que ce libellé correspond à la clé de cible dans la configuration de l’adaptateur.';
+});
+
+createTarget.addEventListener('click', async () => {
+  creationNodes?.abort();
+  creationNodes = new AbortController();
+  const { signal } = creationNodes;
+  const id = targetConnection.value;
+  const preferredNode = targetVM.selectedOptions[0]?.dataset.node;
+  creation = null;
+  createVMForm.reset();
+  createVMFields.disabled = createVMSubmit.disabled = true;
+  createVMCheck.hidden = true;
+  createVMNode.replaceChildren(new Option('Sélectionner un nœud', ''));
+  createVMStatus.textContent = 'Lecture des nœuds Proxmox…';
+  $('proxmox-create-connection').textContent = targetConnection.selectedOptions[0].text;
+  createVMDialog.showModal();
+  try {
+    const nodes = await api('/connections/' + encodeURIComponent(id) + '/nodes', { signal });
+    if (signal.aborted || !createVMDialog.open) return;
+    for (const node of nodes) createVMNode.add(new Option(node, node));
+    if (nodes.length === 1) createVMNode.value = nodes[0];
+    else if (nodes.includes(preferredNode)) createVMNode.value = preferredNode;
+    createVMFields.disabled = createVMSubmit.disabled = nodes.length === 0;
+    createVMStatus.textContent = nodes.length ? '' : 'Aucun nœud Proxmox en ligne sur cette connexion.';
+  } catch (failure) {
+    if (!signal.aborted && createVMDialog.open) createVMStatus.textContent = failure.message;
+  }
+});
+
+createVMDialog.addEventListener('cancel', event => {
+  if (createVMClose.disabled) event.preventDefault();
+});
+createVMDialog.addEventListener('close', () => {
+  if (!createVMDialog.open) creationNodes?.abort();
+});
+
+createVMForm.addEventListener('submit', async event => {
+  event.preventDefault();
+  if (createVMSubmit.disabled) return;
+  const vm = Object.fromEntries(new FormData(createVMForm));
+  for (const field of ['id', 'cores', 'memory']) vm[field] = Number(vm[field]);
+  const base = '/connections/' + encodeURIComponent(targetConnection.value);
+  createVMSubmit.disabled = createVMFields.disabled = createVMClose.disabled = true;
+  createVMStatus.textContent = 'Envoi de la demande à Proxmox…';
+  try {
+    const { task } = await post(base + '/vms', vm);
+    creation = { vm, task, statusPath: base + '/nodes/' + encodeURIComponent(vm.node) + '/tasks/' + encodeURIComponent(task) };
+    await checkCreation();
+  } catch (failure) {
+    createVMStatus.textContent = failure.message + ' Vérifiez le VMID sur Proxmox avant de renvoyer la demande.';
+  } finally {
+    createVMClose.disabled = false;
+  }
+});
+
+createVMCheck.addEventListener('click', checkCreation);
+
+async function checkCreation() {
+  const { vm, task, statusPath } = creation;
+  createVMClose.disabled = true;
+  createVMCheck.hidden = true;
+  createVMStatus.textContent = 'Création en cours sur Proxmox…';
+  try {
+    const signal = AbortSignal.timeout(30000);
+    while (!signal.aborted) {
+      const { status, result } = await api(statusPath, { signal });
+      if (status === 'stopped') {
+        if (result !== 'OK') {
+          createVMStatus.textContent = 'La tâche Proxmox a échoué. Consultez son journal. ' + task;
+          return;
+        }
+        const label = vm.node + ' / VM ' + vm.id;
+        targetLookup?.abort();
+        const option = new Option(vm.name + ' (' + label + ')', label, true, true);
+        option.dataset.node = vm.node;
+        for (const existing of Array.from(targetVM.options)) {
+          if (existing.value === label) existing.remove();
+        }
+        targetVM.add(option);
+        targetVM.value = label;
+        targetVM.disabled = false;
+        targetVM.dispatchEvent(new Event('change'));
+        targetStatus.textContent = 'VM créée. Choisissez le stockage et vérifiez la clé de cible dans la configuration de l’adaptateur.';
+        createVMDialog.close();
+        return;
+      }
+      await new Promise(resolve => setTimeout(resolve, 1000));
+    }
+    throw new Error('La création est toujours en cours.');
+  } catch (failure) {
+    const message = failure.name === 'TimeoutError' ? 'Le résultat de la création reste à vérifier.' : failure.message;
+    createVMStatus.textContent = message + ' Tâche Proxmox ' + task;
+    createVMCheck.hidden = false;
+  } finally {
+    createVMClose.disabled = false;
+  }
+}
+
+migrationModal.addEventListener('cancel', event => {
+  if (migrationClose.disabled) event.preventDefault();
+});
+migrationModal.addEventListener('close', () => {
+  if (!migrationModal.open) {
+    targetLookup?.abort();
+    resetStorageLookup();
+  }
+});
+
+function migrationDialog(m, sourceVM) {
   editing = m?.id ?? '';
   const form = $('migration-form');
   form.reset();
+  migrationError.hidden = true;
+  migrationError.textContent = '';
+  resetTargetLookup();
+  targetConnection.replaceChildren();
+  targetConnection.disabled = true;
+  createTarget.disabled = true;
+  targetPicker.open = false;
+  targetPicker.hidden = Boolean(m) || model.role !== 'admin';
   $('migration-dialog-title').textContent = m ? 'Paramètres de la migration' : 'Nouvelle migration';
   $('migration-submit').textContent = m ? 'Enregistrer' : 'Créer la migration';
   for (const key of ['source', 'target', 'storage']) form.elements[key].readOnly = Boolean(m);
   if (m) {
+    form.elements.sourcePlatform.value = m.sourcePlatform ?? '';
     for (const key of ['name', 'source', 'target', 'storage', 'budgetSeconds', 'intervalMinutes']) form.elements[key].value = m[key];
     for (const key of ['fence', 'validate', 'traffic']) form.elements[key].value = m.procedures?.[key] ?? '';
   }
+  if (sourceVM) {
+    form.elements.sourcePlatform.value = sourceVM.platform;
+    form.elements.name.value = (sourceVM.name || '').slice(0, form.elements.name.maxLength);
+  }
   $('migration-dialog').showModal();
+  if (sourceVM) form.elements.source.focus();
 }
 
 $('create').addEventListener('click', () => migrationDialog());
@@ -424,11 +857,12 @@ $('example').addEventListener('click', () => submit(async () => {
 }));
 document.querySelectorAll('[data-close]').forEach(close => close.addEventListener('click', () => {
   const dialog = $(close.dataset.close);
-  dialog.querySelector('form').reset();
+  dialog.querySelector('form')?.reset();
   dialog.close();
 }));
-$('migration-form').addEventListener('submit', event => {
+migrationForm.addEventListener('submit', async event => {
   event.preventDefault();
+  if (pending || migrationSubmit.disabled) return;
   const form = event.currentTarget;
   const input = Object.fromEntries(new FormData(form));
   const {fence, validate, traffic} = input;
@@ -438,14 +872,24 @@ $('migration-form').addEventListener('submit', event => {
   delete input.traffic;
   input.budgetSeconds = Number(input.budgetSeconds);
   input.intervalMinutes = Number(input.intervalMinutes);
-  submit(async () => {
-    const m = editing ? await api('/migrations/' + encodeURIComponent(editing), {
-      method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input)
-    }) : await post('/migrations', input);
-    selected = m.id;
-    form.reset();
-    $('migration-dialog').close();
-  });
+  migrationSubmit.disabled = migrationClose.disabled = true;
+  migrationError.hidden = true;
+  try {
+    await submit(async () => {
+      const m = editing ? await api('/migrations/' + encodeURIComponent(editing), {
+        method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input)
+      }) : await post('/migrations', input);
+      selected = m.id;
+      form.reset();
+      migrationModal.close();
+    }, message => {
+      migrationError.textContent = message;
+      migrationError.hidden = false;
+      migrationError.scrollIntoView({ block: 'nearest' });
+    });
+  } finally {
+    migrationSubmit.disabled = migrationClose.disabled = false;
+  }
 });
 $('deploy-form').addEventListener('submit', event => {
   event.preventDefault();
@@ -592,15 +1036,30 @@ $('deployment-results').addEventListener('click', event => {
 $('migration-filter').addEventListener('input', () => {
   if (model) renderMigrationList();
 });
+$('migration-state').addEventListener('change', () => {
+  if (model) renderMigrationList();
+});
+for (const [id, event] of [['journal-filter', 'input'], ['journal-state', 'change']]) {
+  $(id).addEventListener(event, () => {
+    journalLimit = journalPageSize;
+    if (model) renderJournal();
+  });
+}
+$('journal-more').addEventListener('click', () => {
+  journalLimit += journalPageSize;
+  renderJournal();
+});
 $('list').addEventListener('click', event => {
-  const button = event.target.closest('[data-select]');
-  if (!button) return;
-  selected = button.dataset.select;
+  const row = event.target.closest('[data-row]');
+  if (!row) return;
+  selected = row.dataset.row;
   render();
 });
-$('detail').addEventListener('click', async event => {
+$('workspace').addEventListener('click', async event => {
   const control = event.target.closest('[data-action]');
   if (!control || control.disabled || pending) return;
+  const menu = control.closest('.command-menu');
+  if (menu) menu.open = false;
   const action = control.dataset.action;
   if (action === 'edit') {
     migrationDialog(model.migrations.find(m => m.id === selected));
@@ -646,7 +1105,7 @@ $('detail').addEventListener('click', async event => {
   const phase = model.workflows[job.kind][job.step];
   const value = $('transaction')?.value;
   const transactionAt = action === 'confirm' && value ? new Date(value).toISOString() : undefined;
-  if (action === 'retry' && job.kind === 'deploy' && !model.simulation && !job.windowsProfileId) {
+  if (action === 'retry' && needsWindowsCredentials(job, phase)) {
     deploymentRetry = { id: job.id, step: phase.key };
     profileChoices('deploy', false);
     $('deploy-dialog-title').textContent = 'Reprendre le déploiement';
@@ -663,18 +1122,56 @@ window.addEventListener('hashchange', () => {
   window.scrollTo(0, 0);
 });
 $('connection-form').elements.platform.addEventListener('change', updateConnectionExample);
+let configuringConnection = '';
 function updateConnectionExample() {
   const form = $('connection-form');
   const examples = { proxmox: 'https://pve.example:8006', vmware: 'https://vcenter.example', hyperv: 'https://hyperv.example:5986' };
-  $('connection-example').textContent = examples[form.elements.platform.value];
+  const platform = form.elements.platform.value;
+  $('connection-example').textContent = examples[platform];
+  $('connection-user-label').textContent = platform === 'proxmox' ? 'Identifiant du jeton API' : 'Nom d’utilisateur';
+  $('connection-secret-label').textContent = platform === 'proxmox' ? 'Secret du jeton API' : 'Mot de passe';
+  form.elements.username.placeholder = platform === 'proxmox' ? 'utilisateur@pve!inventaire' : '';
 }
-$('create-connection').addEventListener('click', () => {
-  $('connection-form').reset();
+function openConnectionForm(connection) {
+  const form = $('connection-form');
+  form.reset();
+  configuringConnection = connection?.id || '';
+  $('connection-title').textContent = connection ? 'Configurer l’accès · ' + connection.name : 'Ajouter une connexion';
+  for (const field of ['name', 'platform', 'endpoint']) {
+    form.elements[field].closest('label').hidden = Boolean(connection);
+    form.elements[field].disabled = Boolean(connection);
+    if (connection) form.elements[field].value = connection[field];
+  }
+  form.elements.username.required = Boolean(connection);
+  form.elements.password.required = Boolean(connection);
   $('connection-error').hidden = true;
   $('connection-credentials').hidden = !model.windowsProfiles;
   $('connection-key-notice').hidden = Boolean(model.windowsProfiles);
   updateConnectionExample();
   $('connection-dialog').showModal();
+}
+$('create-connection').addEventListener('click', () => openConnectionForm());
+$('connections-list').addEventListener('click', async event => {
+  const button = event.target.closest('button');
+  if (!button) return;
+  const { inventory, connectionCredentials, removeCredentials } = button.dataset;
+  const connection = savedConnections.find(item => item.id === (inventory || connectionCredentials || removeCredentials));
+  if (!connection) return;
+  if (inventory) {
+    showConnectionInventory(connection);
+  } else if (connectionCredentials) {
+    openConnectionForm(connection);
+  } else if (window.confirm('Retirer les identifiants enregistrés pour « ' + connection.name + ' » ?')) {
+    button.disabled = true;
+    try {
+      await api('/connections/' + encodeURIComponent(connection.id) + '/credentials', { method: 'DELETE' });
+      await loadConnections();
+    } catch (failure) {
+      error(failure.message);
+    } finally {
+      button.disabled = false;
+    }
+  }
 });
 $('connection-form').addEventListener('submit', async event => {
   event.preventDefault();
@@ -683,10 +1180,20 @@ $('connection-form').addEventListener('submit', async event => {
   save.disabled = true;
   $('connection-error').hidden = true;
   try {
-    const { name, platform, endpoint, username, password } = Object.fromEntries(new FormData(form));
+    const { name, endpoint, username, password } = Object.fromEntries(new FormData(form));
+    const platform = form.elements.platform.value;
     const credentials = model.windowsProfiles && (username || password) ? { username, password } : undefined;
+    if (platform === 'proxmox' && credentials && !/^[^\s@!=]+@[^\s@!=]+![^\s@!=]+$/.test(username.trim())) {
+      throw new Error('Renseignez un identifiant de jeton au format utilisateur@domaine!jeton.');
+    }
     form.elements.password.value = '';
-    await post('/connections', { name, platform, endpoint, credentials });
+    if (configuringConnection) {
+      await api('/connections/' + encodeURIComponent(configuringConnection) + '/credentials', {
+        method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(credentials)
+      });
+    } else {
+      await post('/connections', { name, platform, endpoint, credentials });
+    }
     $('connection-dialog').close();
     await loadConnections();
   } catch (failure) {

@@ -17,7 +17,7 @@ func TestCollectStorageTopology(t *testing.T) {
 			{"diskNumber":3,"number":2,"offset":106954752,"size":204800,"accessPaths":["C:\\Données\\"],"volumeIds":["volume-1"]}
 		],
 		"volumes":[{"objectId":"volume-1","driveLetter":"","fileSystem":"NTFS","label":"Données"},{"objectId":"standalone"}],
-		"networkAdapters":[{"interfaceIndex":3,"addresses":["192.0.2.3"],"gateways":["192.0.2.1"]}],
+		"networkAdapters":[{"interfaceIndex":3,"interfaceGuid":"{c498bc6e-233f-4718-9985-2ab23fe52b92}","connectionName":"Ethernet","pnpDeviceId":"ROOT\\NET\\0000","macAddress":"02:00:00:00:00:20","addresses":["192.0.2.3"],"gateways":["192.0.2.1"]}],
 		"windowsFeatures":[{"name":"Web-Server","type":"Role"}],
 		"applications":[{"name":"Example","version":"1.0","registryView":"Registry64"}],
 		"issues":[]
@@ -46,6 +46,10 @@ func TestCollectStorageTopology(t *testing.T) {
 	}
 	if len(result.NetworkAdapters) != 1 || len(result.NetworkAdapters[0].Addresses) != 1 ||
 		result.NetworkAdapters[0].Addresses[0] != "192.0.2.3" ||
+		result.NetworkAdapters[0].InterfaceGUID != "{c498bc6e-233f-4718-9985-2ab23fe52b92}" ||
+		result.NetworkAdapters[0].ConnectionName != "Ethernet" ||
+		result.NetworkAdapters[0].PNPDeviceID != `ROOT\NET\0000` ||
+		result.NetworkAdapters[0].MACAddress != "02:00:00:00:00:20" ||
 		len(result.WindowsFeatures) != 1 || result.WindowsFeatures[0].Name != "Web-Server" ||
 		len(result.Applications) != 1 || result.Applications[0].RegistryView != "Registry64" {
 		t.Fatalf("unexpected extended inventory: %+v", result)

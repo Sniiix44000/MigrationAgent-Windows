@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"time"
 
 	"migrationagent-windows/internal/inventory"
 )
@@ -21,11 +22,22 @@ type AgentEndpoint struct {
 }
 
 type InventorySummary struct {
-	Windows      string   `json:"windows"`
-	Architecture string   `json:"architecture"`
-	DiskBytes    uint64   `json:"diskBytes"`
-	Compatible   bool     `json:"compatible"`
-	Reasons      []string `json:"reasons,omitempty"`
+	Windows      string            `json:"windows"`
+	Architecture string            `json:"architecture"`
+	DiskBytes    uint64            `json:"diskBytes"`
+	Compatible   bool              `json:"compatible"`
+	Reasons      []string          `json:"reasons,omitempty"`
+	Details      *inventoryDetails `json:"details,omitempty"`
+	ObservedAt   *time.Time        `json:"observedAt,omitempty"`
+}
+
+type inventoryDetails struct {
+	Host            inventory.Host             `json:"host"`
+	Disks           []inventory.Disk           `json:"disks"`
+	Partitions      []inventory.Partition      `json:"partitions"`
+	Volumes         []inventory.Volume         `json:"volumes"`
+	NetworkAdapters []inventory.NetworkAdapter `json:"networkAdapters"`
+	Issues          []inventory.Issue          `json:"issues"`
 }
 
 // AgentRunner adds the native read-only inventory API to the phase runner.
@@ -85,12 +97,19 @@ func (r AgentRunner) Run(ctx context.Context, op Operation) (Metrics, error) {
 	if err = decoder.Decode(&data); err != nil || decoder.Decode(new(any)) != io.EOF || data.SchemaVersion != 1 {
 		return Metrics{}, errors.New("invalid inventory response")
 	}
-	summary := summarizeInventory(data)
+	summary := summarizeInventory(data, time.Now().UTC())
 	return Metrics{Inventory: &summary}, nil
 }
 
-func summarizeInventory(data inventory.Inventory) InventorySummary {
-	out := InventorySummary{Windows: data.Host.WindowsCaption, Architecture: data.Host.Architecture}
+func summarizeInventory(data inventory.Inventory, observedAt time.Time) InventorySummary {
+	out := InventorySummary{
+		Windows: data.Host.WindowsCaption, Architecture: data.Host.Architecture,
+		ObservedAt: &observedAt,
+		Details: &inventoryDetails{
+			Host: data.Host, Disks: data.Disks, Partitions: data.Partitions, Volumes: data.Volumes,
+			NetworkAdapters: data.NetworkAdapters, Issues: data.Issues,
+		},
+	}
 	if data.Host.WindowsBuild != "26100" || !strings.Contains(strings.ToLower(data.Host.WindowsCaption), "windows server 2025") {
 		out.Reasons = append(out.Reasons, "Le pilote cible Windows Server 2025.")
 	}

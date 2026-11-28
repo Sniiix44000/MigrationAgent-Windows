@@ -15,12 +15,23 @@ function Get-MigrationMachineType {
 }
 
 function Get-MigrationNetworkAdapters {
+    $adaptersByIndex = @{}
+    Get-CimInstance -Namespace root/cimv2 -ClassName Win32_NetworkAdapter -ErrorAction SilentlyContinue |
+        ForEach-Object { $adaptersByIndex[[uint32]$_.Index] = $_ }
     Get-CimInstance -Namespace root/cimv2 -ClassName Win32_NetworkAdapterConfiguration -ErrorAction Stop |
         Sort-Object InterfaceIndex, Index | ForEach-Object {
+            $adapter = $adaptersByIndex[[uint32]$_.Index]
+            $guid = [guid]::Empty
+            $hasGuid = [guid]::TryParse([string]$adapter.GUID, [ref]$guid) -or
+                [guid]::TryParse([string]$_.SettingID, [ref]$guid)
+            $mac = if ($_.MACAddress) { $_.MACAddress } else { $adapter.MACAddress }
             [ordered]@{
                 interfaceIndex = [uint32]$_.InterfaceIndex
+                interfaceGuid = if ($hasGuid) { $guid.ToString('B') } else { '' }
+                connectionName = [string]$adapter.NetConnectionID
+                pnpDeviceId = [string]$adapter.PNPDeviceID
                 description = [string]$_.Description
-                macAddress = [string]$_.MACAddress
+                macAddress = [string]$mac
                 ipEnabled = [bool]$_.IPEnabled
                 dhcpEnabled = $_.DHCPEnabled
                 addresses = @($_.IPAddress | Where-Object { $_ })

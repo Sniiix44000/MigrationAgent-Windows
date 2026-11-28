@@ -27,17 +27,42 @@
     <p id="error" class="error" role="alert" hidden></p>
     <p id="operation-status" class="sr-only" role="status"></p>
     <div id="workspace" class="workspace">
+      <section id="migration-toolbar" class="command-bar" aria-label="Commandes de la migration" hidden></section>
       <section class="inventory" aria-label="Liste des migrations">
-        <div id="migration-search" class="migration-search" hidden>
-          <label for="migration-filter">Rechercher une migration</label>
-          <input id="migration-filter" type="search" placeholder="Nom, source ou cible" autocomplete="off">
+        <div class="table-controls">
+          <label for="migration-filter" class="sr-only">Rechercher une migration</label>
+          <input id="migration-filter" type="search" placeholder="Rechercher par nom, source ou cible" autocomplete="off">
+          <label for="migration-state" class="sr-only">Filtrer par état</label>
+          <select id="migration-state">
+            <option value="">Tous les états</option>
+            <option value="active">Opération active</option>
+            <option value="attention">À vérifier</option>
+            <option value="verified">Génération vérifiée</option>
+            <option value="target">En service sur la cible</option>
+          </select>
+          <span id="migration-count" class="table-count" role="status"></span>
         </div>
         <div id="list"></div>
       </section>
       <section id="detail" aria-label="Détail de la migration" class="detail"></section>
     </div>
     <section id="operation-journal" class="journal" aria-labelledby="page-title" hidden>
+      <div class="table-controls">
+        <label for="journal-filter" class="sr-only">Rechercher une opération</label>
+        <input id="journal-filter" type="search" placeholder="Migration, opération, identifiant ou code" autocomplete="off">
+        <label for="journal-state" class="sr-only">Filtrer les opérations par résultat</label>
+        <select id="journal-state">
+          <option value="">Tous les résultats</option>
+          <option value="queued">En file</option>
+          <option value="running">En cours</option>
+          <option value="waiting">Validation requise</option>
+          <option value="reconcile">À réconcilier</option>
+          <option value="failed">Échec</option>
+          <option value="succeeded">Terminée</option>
+        </select>
+      </div>
       <div id="history"></div>
+      <div class="journal-footer"><button id="journal-more" type="button" hidden>Afficher 30 opérations de plus</button></div>
     </section>
     <section id="deployments-view" class="journal" aria-labelledby="page-title" hidden>
       <div class="section-head batch-header">
@@ -58,8 +83,25 @@
     <form id="migration-form">
       <div class="section-head"><h2 id="migration-dialog-title">Nouvelle migration</h2><button type="button" class="close" data-close="migration-dialog" aria-label="Fermer">×</button></div>
       <label>Nom<input name="name" required maxlength="160" placeholder="Serveur de fichiers"></label>
-      <label>Source Windows<input name="source" required maxlength="160" placeholder="windows-lab.example"></label>
+      <label>Type de source<select name="sourcePlatform">
+        <option value="">Non renseigné</option>
+        <option value="physical">Machine physique</option>
+        <option value="vmware">VMware</option>
+        <option value="hyperv">Hyper-V</option>
+        <option value="proxmox">Proxmox VE</option>
+        <option value="other">Autre hyperviseur</option>
+      </select></label>
+      <label>Hôte Windows source<input name="source" required maxlength="160" placeholder="Nom DNS ou adresse IP"></label>
       <label>Cible Proxmox<input name="target" required maxlength="160" placeholder="pve-lab / VM 127"></label>
+      <details id="migration-target-picker">
+        <summary>Choisir ou créer une VM Proxmox</summary>
+        <label>Connexion Proxmox<select id="migration-target-connection" disabled></select></label>
+        <label>Machine virtuelle<select id="migration-target-vm" disabled></select></label>
+        <label>Stockages du nœud<select id="migration-target-storage" disabled></select></label>
+        <p id="migration-storage-status" role="status"></p>
+        <button id="migration-target-create" type="button" disabled>Créer une VM sur cette connexion</button>
+        <p id="migration-target-status" role="status"></p>
+      </details>
       <label>Stockage cible<input name="storage" required maxlength="160" placeholder="local-lvm"></label>
       <div class="fields">
         <label>Budget de coupure (s)<input type="number" name="budgetSeconds" min="1" max="86400" value="1200" required></label>
@@ -71,7 +113,27 @@
         <label>Validation du service<textarea name="validate" maxlength="1200" rows="2"></textarea></label>
         <label>Redirection du trafic<textarea name="traffic" maxlength="1200" rows="2"></textarea></label>
       </details>
+      <p id="migration-error" class="error" role="alert" hidden></p>
       <button class="primary" type="submit" id="migration-submit">Créer la migration</button>
+    </form>
+  </dialog>
+  <dialog id="proxmox-create-dialog" aria-labelledby="proxmox-create-title">
+    <form id="proxmox-create-form">
+      <div class="section-head"><h2 id="proxmox-create-title">Créer une VM Proxmox</h2><button type="button" class="close" data-close="proxmox-create-dialog" aria-label="Fermer">×</button></div>
+      <p id="proxmox-create-connection"></p>
+      <fieldset id="proxmox-create-fields">
+        <label>Nœud<select name="node" required></select></label>
+        <label>Nom de la VM<input name="name" required maxlength="63" pattern="[a-zA-Z0-9](?:[a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?" title="Lettres, chiffres et tirets entre deux caractères alphanumériques"></label>
+        <label>VMID<input type="number" name="id" required min="100" max="999999999"></label>
+        <div class="fields">
+          <label>Cœurs<input type="number" name="cores" required min="1" max="128" value="2"></label>
+          <label>Mémoire (Mio)<input type="number" name="memory" required min="512" max="1048576" value="4096"></label>
+        </div>
+      </fieldset>
+      <p>La VM sera créée à l’arrêt, sans disque ni carte réseau.</p>
+      <p id="proxmox-create-status" role="status"></p>
+      <button type="submit" class="primary">Créer la VM</button>
+      <button type="button" id="proxmox-create-check" hidden>Vérifier la tâche</button>
     </form>
   </dialog>
   <dialog id="deploy-dialog">
@@ -124,17 +186,22 @@
     <form id="connection-form">
       <div class="section-head"><h2 id="connection-title">Ajouter une connexion</h2><button type="button" class="close" data-close="connection-dialog" aria-label="Fermer">×</button></div>
       <label>Nom<input name="name" required maxlength="160"></label>
-      <label>Hyperviseur<select name="platform"><option value="proxmox">Proxmox VE</option><option value="vmware">VMware</option><option value="hyperv">Hyper‑V</option></select></label>
+      <label>Hyperviseur<select name="platform"><option value="proxmox">Proxmox VE</option><option value="vmware">VMware vCenter</option><option value="hyperv">Hyper‑V</option></select></label>
       <label id="connection-address-label">Adresse HTTPS<input name="endpoint" type="url" required maxlength="264" aria-describedby="connection-example"><small id="connection-example"></small></label>
       <fieldset id="connection-credentials" class="connection-credentials">
-        <legend>Compte facultatif</legend>
-        <label>Login<input name="username" autocomplete="username" maxlength="160"></label>
-        <label>Mot de passe<input name="password" type="password" autocomplete="new-password" maxlength="1024"></label>
+        <legend>Identifiants API</legend>
+        <label><span id="connection-user-label">Identifiant</span><input name="username" autocomplete="off" maxlength="160"></label>
+        <label><span id="connection-secret-label">Mot de passe</span><input name="password" type="password" autocomplete="new-password" maxlength="1024"></label>
       </fieldset>
       <p id="connection-key-notice" class="info-note" hidden>Configurez la clé de chiffrement du contrôleur pour enregistrer un compte.</p>
       <p id="connection-error" class="error" role="alert" hidden></p>
       <button class="primary" type="submit">Enregistrer la connexion</button>
     </form>
+  </dialog>
+  <dialog id="inventory-dialog" aria-labelledby="inventory-title">
+    <div class="section-head"><h2 id="inventory-title">Inventaire des VM</h2><button type="button" class="close" data-close="inventory-dialog" aria-label="Fermer">×</button></div>
+    <p id="inventory-status" role="status"></p>
+    <div id="inventory-list"></div>
   </dialog>
 </body>
 </html>

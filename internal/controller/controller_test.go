@@ -121,7 +121,7 @@ func TestRecoveryAndRoles(t *testing.T) {
 	h = NewHandler(restarted, nil, true)
 	runQueued(t, restarted)
 	data := fromJSON[Dashboard](t, request(t, h, "GET", "/v1/dashboard", "", "", "", 200))
-	if data.Jobs[0].State != "reconcile" {
+	if data.Jobs[0].State != "reconcile" || data.Jobs[0].FailureCode != "CONTROLLER_INTERRUPTED" {
 		t.Fatal("interrupted operation was silently replayed")
 	}
 	request(t, h, "POST", "/v1/jobs/"+job.ID+"/decision", `{"step":"preflight","action":"retry"}`, "", "", 200)
@@ -158,7 +158,7 @@ func TestCutoverBudgetBlocksBeforeFencing(t *testing.T) {
 	if err := e.store.View(ctx, func(s *state) error {
 		m := s.Migrations["lab"]
 		j := s.Jobs[jobID]
-		if m.SourceFenced || m.ActiveJob != "" || j.State != "failed" || j.Step != 0 {
+		if m.SourceFenced || m.ActiveJob != "" || j.State != "failed" || j.Step != 0 || j.FailureCode != "CUTOVER_BUDGET_EXCEEDED" {
 			t.Fatalf("invalid budget rejection: %+v, %+v", m, j)
 		}
 		return nil
@@ -198,6 +198,15 @@ func TestTransferRetryRetainsCaptureAndJobID(t *testing.T) {
 	dashboard = fromJSON[Dashboard](t, request(t, h, "GET", "/v1/dashboard", "", "", "", 200))
 	if dashboard.Jobs[0].State != "succeeded" || dashboard.Migrations[0].Generation.CaptureAndTransferMillis <= 0 {
 		t.Fatal("retry did not publish the verified generation and source-phase duration")
+	}
+	if dashboard.Jobs[0].FailureCode != "" || !slices.ContainsFunc(dashboard.Jobs[0].Events, func(event Event) bool {
+		return event.Step == "transfer" && event.Action == "interrupted" && event.Code == "PHASE_FAILED" && event.Message != ""
+	}) {
+		t.Fatal("the completed job must retain the original failure only in its history")
+	}
+	log := request(t, h, "GET", "/v1/jobs/"+j.ID+"/log", "", "", "", 200).Body.String()
+	if !strings.Contains(log, "[PHASE_FAILED]") || strings.Contains(log, "test interruption") {
+		t.Fatal("the exported journal must preserve the public failure code without exposing the adapter error")
 	}
 	captures, transfers := 0, 0
 	for _, op := range runner.calls {

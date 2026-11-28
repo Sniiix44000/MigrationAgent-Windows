@@ -33,6 +33,7 @@ func (e *Engine) registerConnections(mux *http.ServeMux, accounts map[string]Acc
 			handler(w, r)
 		}
 	}
+	e.registerProxmoxCreation(mux, adminOnly, demo)
 	mux.HandleFunc("GET /v1/connections", adminOnly(func(w http.ResponseWriter, r *http.Request) {
 		items := []hypervisorConnection{}
 		err := e.store.View(r.Context(), func(s *state) error {
@@ -69,24 +70,12 @@ func (e *Engine) registerConnections(mux *http.ServeMux, accounts map[string]Acc
 			return
 		}
 		input.ID, input.Endpoint = rand.Text(), "https://"+strings.ToLower(endpoint.Host)
-		var sealed []byte
-		if c := input.Credentials; c != nil {
-			c.Username = strings.TrimSpace(c.Username)
-			if e.profileCipher == nil || c.Username == "" || c.Password == "" || len(c.Username) > 160 || len(c.Password) > 1024 {
-				sendError(w, problem{"un compte complet et une clé de chiffrement du contrôleur sont requis"})
-				return
-			}
-			plain, err := json.Marshal(c)
-			if err != nil {
-				sendError(w, err)
-				return
-			}
-			sealed = e.profileCipher.Seal(nil, nil, plain, []byte("hypervisor:"+input.ID))
-			clear(plain)
-			input.HasCredentials = true
-		} else {
-			input.HasCredentials = false
+		sealed, err := e.sealConnectionCredentials(input.ID, input.Credentials)
+		if err != nil {
+			sendError(w, err)
+			return
 		}
+		input.HasCredentials = len(sealed) > 0
 		err = e.store.Update(r.Context(), func(s *state) error {
 			for _, existing := range s.Connections {
 				if strings.EqualFold(existing.Name, input.Name) ||
@@ -103,4 +92,82 @@ func (e *Engine) registerConnections(mux *http.ServeMux, accounts map[string]Acc
 		}
 		respond(w, http.StatusCreated, input.hypervisorConnection)
 	}))
+	mux.HandleFunc("PUT /v1/connections/{id}/credentials", adminOnly(func(w http.ResponseWriter, r *http.Request) {
+		var credentials Credentials
+		if !decode(w, r, &credentials) {
+			return
+		}
+		id := r.PathValue("id")
+		sealed, err := e.sealConnectionCredentials(id, &credentials)
+		if err == nil {
+			err = e.store.Update(r.Context(), func(s *state) error {
+				for i := range s.Connections {
+					connection := &s.Connections[i]
+					if connection.ID == id {
+						if connection.Platform == "proxmox" && !isProxmoxTokenID(strings.TrimSpace(credentials.Username)) {
+							return problem{"renseignez un identifiant de jeton Proxmox au format utilisateur@domaine!jeton"}
+						}
+						connection.SealedCredentials = sealed
+						connection.HasCredentials = true
+						return nil
+					}
+				}
+				return errMissing
+			})
+		}
+		if err != nil {
+			sendError(w, err)
+			return
+		}
+		respond(w, http.StatusOK, map[string]bool{"hasCredentials": true})
+	}))
+	mux.HandleFunc("DELETE /v1/connections/{id}/credentials", adminOnly(func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		err := e.store.Update(r.Context(), func(s *state) error {
+			for i := range s.Connections {
+				connection := &s.Connections[i]
+				if connection.ID == id {
+					connection.SealedCredentials = nil
+					connection.HasCredentials = false
+					return nil
+				}
+			}
+			return errMissing
+		})
+		if err != nil {
+			sendError(w, err)
+			return
+		}
+		respond(w, http.StatusOK, map[string]bool{"hasCredentials": false})
+	}))
+	mux.HandleFunc("GET /v1/connections/{id}/inventory", adminOnly(func(w http.ResponseWriter, r *http.Request) {
+		if demo {
+			sendError(w, errForbidden)
+			return
+		}
+		items, err := e.connectionInventory(r.Context(), r.PathValue("id"))
+		if err != nil {
+			sendError(w, err)
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		respond(w, http.StatusOK, items)
+	}))
+}
+
+func (e *Engine) sealConnectionCredentials(id string, credentials *Credentials) ([]byte, error) {
+	if credentials == nil {
+		return nil, nil
+	}
+	c := *credentials
+	c.Username = strings.TrimSpace(c.Username)
+	if e.profileCipher == nil || c.Username == "" || c.Password == "" || len(c.Username) > 160 || len(c.Password) > 1024 {
+		return nil, problem{"un compte complet et une clé de chiffrement du contrôleur sont requis"}
+	}
+	plain, err := json.Marshal(c)
+	if err != nil {
+		return nil, err
+	}
+	defer clear(plain)
+	return e.profileCipher.Seal(nil, nil, plain, []byte("hypervisor:"+id)), nil
 }

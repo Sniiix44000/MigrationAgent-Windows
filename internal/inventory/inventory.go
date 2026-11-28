@@ -30,6 +30,9 @@ type Inventory struct {
 
 type NetworkAdapter struct {
 	InterfaceIndex uint32   `json:"interfaceIndex"`
+	InterfaceGUID  string   `json:"interfaceGuid,omitempty"`
+	ConnectionName string   `json:"connectionName,omitempty"`
+	PNPDeviceID    string   `json:"pnpDeviceId,omitempty"`
 	Description    string   `json:"description"`
 	MACAddress     string   `json:"macAddress"`
 	IPEnabled      bool     `json:"ipEnabled"`
