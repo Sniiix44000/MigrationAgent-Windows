@@ -263,6 +263,7 @@ function updateBatchAccounts() {
 }
 
 const searchText = value => value.toLocaleLowerCase('fr').normalize('NFD').replace(/\p{M}/gu, '');
+const nameOrder = new Intl.Collator('fr', { numeric: true, sensitivity: 'base' });
 
 function renderMigrationList() {
   const query = searchText($('migration-filter').value.trim());
@@ -278,6 +279,10 @@ function renderMigrationList() {
     const group = { active: Boolean(m.activeJob), attention: needsAttention, verified: Boolean(m.generation), target: m.productionOnTarget };
     return (!filter || group[filter]) && [m.name, m.source, m.target, m.storage].some(value => searchText(value).includes(query));
   });
+  const order = $('migration-order').value;
+  const nextCopy = m => (!m.productionOnTarget && m.nextCopyAt && Date.parse(m.nextCopyAt)) || Infinity;
+  if (order === 'name') matches.sort((a, b) => nameOrder.compare(a.name, b.name));
+  if (order === 'next') matches.sort((a, b) => nextCopy(a) - nextCopy(b) || nameOrder.compare(a.name, b.name));
   const count = matches.length + (matches.length === 1 ? ' migration' : ' migrations');
   if ($('migration-count').textContent !== count) $('migration-count').textContent = count;
   const rows = matches.map(m => {
@@ -1143,6 +1148,9 @@ $('migration-filter').addEventListener('input', () => {
   if (model) renderMigrationList();
 });
 $('migration-state').addEventListener('change', () => {
+  if (model) renderMigrationList();
+});
+$('migration-order').addEventListener('change', () => {
   if (model) renderMigrationList();
 });
 for (const [kind, label] of Object.entries(jobs)) $('journal-kind').add(new Option(label, kind));

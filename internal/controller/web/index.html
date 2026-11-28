@@ -41,6 +41,12 @@
             <option value="target">En service sur la cible</option>
           </select>
           <span id="migration-count" class="table-count" role="status"></span>
+          <label for="migration-order" class="sr-only">Trier les migrations</label>
+          <select id="migration-order">
+            <option value="">Ordre par défaut</option>
+            <option value="name">Par nom</option>
+            <option value="next">Par prochaine précopie</option>
+          </select>
         </div>
         <div id="list"></div>
       </section>
