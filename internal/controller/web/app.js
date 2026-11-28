@@ -119,12 +119,20 @@ const platformLabels = { proxmox: 'Proxmox VE', vmware: 'VMware vCenter', hyperv
 const sourceLabels = { ...platformLabels, physical: 'Machine physique', other: 'Autre hyperviseur' };
 const vmStates = { running: 'En marche', stopped: 'Arrêtée', POWERED_ON: 'En marche', POWERED_OFF: 'Arrêtée', SUSPENDED: 'Suspendue' };
 let savedConnections = [];
+let connectionsLookup;
 
 async function loadConnections() {
   const list = $('connections-list');
+  const refresh = $('connections-refresh');
+  connectionsLookup?.abort();
+  connectionsLookup = new AbortController();
+  const { signal } = connectionsLookup;
+  refresh.disabled = true;
   list.innerHTML = '<p class="empty" role="status">Chargement…</p>';
   try {
-    savedConnections = await api('/connections');
+    const connections = await api('/connections', { signal });
+    if (signal.aborted) return;
+    savedConnections = connections;
     list.innerHTML = savedConnections.map(connection =>
       '<div class="row"><strong>' + html(connection.name) + '</strong><span>' + html(connection.endpoint) +
       (connection.hasCredentials ? '<small>Compte enregistré</small>' : '') +
@@ -137,7 +145,9 @@ async function loadConnections() {
       '</div></div>'
     ).join('') || '<p class="empty">Aucune connexion enregistrée.</p>';
   } catch (failure) {
-    list.innerHTML = '<p class="error" role="alert">' + html(failure.message) + '</p>';
+    if (!signal.aborted) list.innerHTML = '<p class="error" role="alert">' + html(failure.message) + '</p>';
+  } finally {
+    if (!signal.aborted) refresh.disabled = false;
   }
 }
 
@@ -1280,6 +1290,7 @@ function openConnectionForm(connection) {
   $('connection-dialog').showModal();
 }
 $('create-connection').addEventListener('click', () => openConnectionForm());
+$('connections-refresh').addEventListener('click', loadConnections);
 $('connections-list').addEventListener('click', async event => {
   const button = event.target.closest('button');
   if (!button) return;
