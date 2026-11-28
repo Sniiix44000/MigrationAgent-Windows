@@ -618,6 +618,7 @@ let creationNodes;
 let creationStatusLookup;
 const pendingCreations = new Map();
 const targetStorage = $('migration-target-storage');
+const storageRefresh = $('migration-storage-refresh');
 const storageStatus = $('migration-storage-status');
 const migrationForm = $('migration-form');
 const migrationModal = $('migration-dialog');
@@ -643,29 +644,45 @@ function resetStorageLookup() {
   storageFromPicker = '';
   targetStorage.replaceChildren(new Option('Sélectionner un stockage', ''));
   targetStorage.disabled = true;
+  storageRefresh.disabled = true;
   storageStatus.textContent = '';
 }
 
-async function loadTargetStorages(connection, node) {
-  resetStorageLookup();
+async function loadTargetStorages(connection, node, refresh = false) {
+  if (!refresh) resetStorageLookup();
   if (!connection || !node || model.simulation) return;
+  storageLookup?.abort();
   storageLookup = new AbortController();
   const { signal } = storageLookup;
+  storageRefresh.disabled = false;
   storageStatus.textContent = 'Lecture des stockages de ' + node + '…';
   try {
     const path = '/connections/' + encodeURIComponent(connection) + '/nodes/' + encodeURIComponent(node) + '/storages';
     const storages = await api(path, { signal });
     if (signal.aborted) return;
+    const previous = targetStorage.value;
+    targetStorage.replaceChildren(new Option('Sélectionner un stockage', ''));
     for (const storage of storages) {
       const capacity = storage.freeBytes == null ? '' : ' · ' + bytes(storage.freeBytes) + ' libres';
       targetStorage.add(new Option(storage.id + capacity, storage.id));
     }
     targetStorage.disabled = !storages.length;
-    storageStatus.textContent = storages.length ? '' : 'Aucun stockage actif pour les disques de VM sur ce nœud.';
+    targetStorage.value = previous;
+    if (previous && !targetStorage.value) {
+      targetStorage.value = '';
+      targetStorage.dispatchEvent(new Event('change'));
+      storageStatus.textContent = 'Le stockage sélectionné ne figure plus dans la liste. Choisissez un autre stockage.';
+    } else {
+      storageStatus.textContent = storages.length ? '' : 'Aucun stockage actif pour les disques de VM sur ce nœud.';
+    }
   } catch (failure) {
     if (!signal.aborted) storageStatus.textContent = failure.message;
   }
 }
+
+storageRefresh.addEventListener('click', () => {
+  loadTargetStorages(targetConnection.value, targetVM.selectedOptions[0]?.dataset.node, true);
+});
 
 targetStorage.addEventListener('change', () => {
   if (targetStorage.value || storageFromPicker) migrationForm.elements.storage.value = targetStorage.value;
