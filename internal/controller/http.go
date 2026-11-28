@@ -189,6 +189,33 @@ func NewHandler(e *Engine, accounts map[string]Account, anonymousDemo bool) http
 		w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": "inventaire-" + report.MigrationID + ".json"}))
 		respond(w, http.StatusOK, report)
 	})
+	mux.HandleFunc("GET /v1/migrations/{id}/target", func(w http.ResponseWriter, r *http.Request) {
+		a, _ := authenticate(r, accounts, anonymousDemo)
+		if e.simulation || (!a.can("replicate") && !a.can("cutover")) {
+			sendError(w, errForbidden)
+			return
+		}
+		var migration Migration
+		err := e.store.View(r.Context(), func(s *state) error {
+			m := s.Migrations[r.PathValue("id")]
+			if m == nil || m.ProxmoxTarget == nil {
+				return errMissing
+			}
+			migration = *m
+			return nil
+		})
+		if err != nil {
+			sendError(w, err)
+			return
+		}
+		report, err := e.inspectTarget(r.Context(), migration)
+		if err != nil {
+			sendError(w, err)
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		respond(w, http.StatusOK, report)
+	})
 	mux.HandleFunc("PUT /v1/migrations/{id}", func(w http.ResponseWriter, r *http.Request) {
 		a, _ := authenticate(r, accounts, anonymousDemo)
 		if !a.can("replicate") {

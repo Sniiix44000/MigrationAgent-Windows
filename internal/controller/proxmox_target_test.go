@@ -2,6 +2,7 @@ package controller
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 )
@@ -33,5 +34,41 @@ func TestProxmoxTargetReservation(t *testing.T) {
 	updated := fromJSON[Migration](t, request(t, h, http.MethodPut, "/v1/migrations/"+m.ID, migrationBody, "", "replicator", 200))
 	if updated.ProxmoxTarget == nil || *updated.ProxmoxTarget != *m.ProxmoxTarget {
 		t.Fatal("editing through existing API discarded the target")
+	}
+}
+
+func TestInspectProxmoxTarget(t *testing.T) {
+	for _, tc := range []struct {
+		name, node, vmStatus, storage string
+		wantIssues                    int
+	}{
+		{"ready", "pve01", "stopped", "local", 0},
+		{"moved", "pve02", "stopped", "local", 1},
+		{"running and storage absent", "pve01", "running", "removed", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api2/json/cluster/resources":
+					_, _ = w.Write([]byte(`{"data":[{"type":"qemu","vmid":127,"node":"` + tc.node + `","status":"` + tc.vmStatus + `"}]}`))
+				case "/api2/json/nodes/pve01/storage":
+					if tc.node != "pve01" {
+						t.Error("storage queried after detecting a moved VM")
+					}
+					_, _ = w.Write([]byte(`{"data":[{"storage":"local","active":1,"avail":2048}]}`))
+				default:
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer server.Close()
+			target := ProxmoxTarget{ConnectionID: "cluster", Node: "pve01", VMID: 127}
+			report, err := inspectProxmoxTarget(t.Context(), server.Client(), server.URL, Credentials{Username: "test@pve!inventory"}, target, tc.storage)
+			if err != nil || len(report.Issues) != tc.wantIssues || report.VM == nil || report.VM.Node != tc.node {
+				t.Fatalf("inspection = %+v, %v", report, err)
+			}
+			if tc.wantIssues == 0 && (report.Storage == nil || report.Storage.Free == nil || *report.Storage.Free != 2048) {
+				t.Fatalf("storage not inspected: %+v", report.Storage)
+			}
+		})
 	}
 }
