@@ -9,13 +9,15 @@
 AppId={{85E977C1-AFB7-4ED3-A032-7BC1602FD835}
 AppName=MigrationAgent
 AppVersion={#BuildVersion}
+VersionInfoVersion={#BuildVersion}
+VersionInfoProductVersion={#BuildVersion}
 DefaultDirName={commonpf}\MigrationAgent
 DisableDirPage=yes
 DisableProgramGroupPage=yes
-UsePreviousAppDir=no
+UsePreviousAppDir=yes
 PrivilegesRequired=admin
-ArchitecturesAllowed=x64
-ArchitecturesInstallIn64BitMode=x64
+ArchitecturesAllowed=x64os
+ArchitecturesInstallIn64BitMode=x64os
 OutputBaseFilename=MigrationAgent-Setup
 Compression=lzma2
 SolidCompression=yes
@@ -31,7 +33,8 @@ Name: "{app}\State"
 Name: "{app}\State\Logs"
 
 [Files]
-Source: "{#AgentBinary}"; DestDir: "{app}"; DestName: "migrationagent.exe"; Flags: ignoreversion
+Source: "{#AgentBinary}"; DestDir: "{app}"; DestName: "migrationagent.exe"; Flags: ignoreversion; Check: IsFreshInstall
+Source: "{#AgentBinary}"; DestName: "migrationagent-upgrade.exe"; Flags: dontcopy
 
 [UninstallDelete]
 Type: files; Name: "{app}\State\enrollment.json"
@@ -46,6 +49,12 @@ Type: dirifempty; Name: "{app}\State"
 var
   EnrollmentPage: TInputFileWizardPage;
   EnrollmentFile: String;
+  UpgradeInstall: Boolean;
+
+function IsFreshInstall: Boolean;
+begin
+  Result := not UpgradeInstall;
+end;
 
 procedure InitializeWizard;
 begin
@@ -59,7 +68,9 @@ end;
 
 function ShouldSkipPage(PageID: Integer): Boolean;
 begin
-  Result := (PageID = EnrollmentPage.ID) and (EnrollmentFile <> '');
+  Result := (PageID = EnrollmentPage.ID) and ((EnrollmentFile <> '') or
+    FileExists(ExpandConstant('{app}\migrationagent.exe')) or
+    FileExists(ExpandConstant('{app}\State\enrollment.json')));
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
@@ -67,9 +78,12 @@ begin
   Result := '';
   if EnrollmentFile = '' then
     EnrollmentFile := EnrollmentPage.Values[0];
-  if FileExists(ExpandConstant('{app}\migrationagent.exe')) then
-    Result := 'MigrationAgent est déjà installé. Désinstallez cette version avant de réinstaller l''agent.'
-  else if not FileExists(EnrollmentFile) then
+  UpgradeInstall := FileExists(ExpandConstant('{app}\migrationagent.exe')) or
+    FileExists(ExpandConstant('{app}\State\enrollment.json'));
+  if UpgradeInstall then begin
+    if not FileExists(ExpandConstant('{app}\State\enrollment.json')) then
+      Result := 'La configuration existante est introuvable. Vérifiez cette installation avant la mise à niveau.';
+  end else if not FileExists(EnrollmentFile) then
     Result := 'Fichier d''enrôlement introuvable. Téléchargez-le depuis le contrôleur.';
 end;
 
@@ -79,6 +93,13 @@ var
   ACL: String;
 begin
   if Step = ssPostInstall then begin
+    if UpgradeInstall then begin
+      ExtractTemporaryFile('migrationagent-upgrade.exe');
+      if not Exec(ExpandConstant('{tmp}\migrationagent-upgrade.exe'),
+        'upgrade-service "' + ExpandConstant('{app}') + '"', '', SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then
+        RaiseException('[AGENT_UPGRADE_FAILED] La mise à niveau a échoué. Vérifiez le service MigrationAgent.');
+      exit;
+    end;
     ACL := '"' + ExpandConstant('{app}\State') + '" /inheritance:r /grant:r ' +
       '"*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" /T /Q';
     if not Exec(ExpandConstant('{sys}\icacls.exe'), ACL, '', SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then

@@ -47,6 +47,20 @@ func TestCompleteNTFSSnapshotMirrorsBootSector(t *testing.T) {
 	}
 }
 
+func TestValidateSnapshotBoot(t *testing.T) {
+	full, truncated := snapshotFixture()
+	if err := ValidateSnapshotBoot(bytes.NewReader(full), int64(len(full)), 512); err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateSnapshotBoot(bytes.NewReader(truncated), int64(len(full)), 512); err == nil {
+		t.Fatal("accepted a truncated snapshot")
+	}
+	full[len(full)-512+100] ^= 1
+	if err := ValidateSnapshotBoot(bytes.NewReader(full), int64(len(full)), 512); err == nil {
+		t.Fatal("accepted a different backup boot sector")
+	}
+}
+
 func TestCompleteNTFSSnapshotRejectsUnexpectedTail(t *testing.T) {
 	for _, test := range []struct {
 		name   string

@@ -8,6 +8,31 @@ import (
 	"io"
 )
 
+// ValidateSnapshotBoot checks that a complete NTFS partition is available in VSS.
+func ValidateSnapshotBoot(snapshot Image, partitionBytes int64, sector uint32) error {
+	if (sector != 512 && sector != 4096) || snapshot.Size() != partitionBytes ||
+		partitionBytes < 2*int64(sector) || partitionBytes%int64(sector) != 0 {
+		return errors.New("VSS snapshot does not expose the full GPT partition")
+	}
+	primary := make([]byte, sector)
+	if err := readAt(snapshot, primary, 0); err != nil {
+		return err
+	}
+	if string(primary[3:11]) != "NTFS    " || primary[510] != 0x55 || primary[511] != 0xaa ||
+		uint32(binary.LittleEndian.Uint16(primary[11:13])) != sector ||
+		binary.LittleEndian.Uint64(primary[40:48]) != uint64(partitionBytes/int64(sector)-1) {
+		return errors.New("NTFS boot sector does not match the GPT partition geometry")
+	}
+	backup := make([]byte, sector)
+	if err := readAt(snapshot, backup, partitionBytes-int64(sector)); err != nil {
+		return fmt.Errorf("read VSS backup boot sector: %w", err)
+	}
+	if !bytes.Equal(primary, backup) {
+		return errors.New("VSS NTFS backup boot sector differs from the primary sector")
+	}
+	return nil
+}
+
 // CompleteNTFSSnapshot expands a filesystem view to the size of its reference
 // GPT partition when the only omitted cluster contains padding and the NTFS
 // backup boot sector. base starts at the partition, not the physical disk.

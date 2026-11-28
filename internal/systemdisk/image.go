@@ -9,9 +9,46 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 
 	"migrationagent-windows/internal/replication"
 )
+
+// ComparePreservedRegions rejects a partition delta that would leave older GPT
+// or boot partition content in the reconstructed disk.
+func ComparePreservedRegions(ctx context.Context, base Image, baseLayout Layout, disk Image, layout Layout, number int) error {
+	if baseLayout.SectorSize != layout.SectorSize || baseLayout.DiskBytes != layout.DiskBytes ||
+		!slices.Equal(baseLayout.metadata, layout.metadata) || !slices.Equal(baseLayout.Partitions, layout.Partitions) {
+		return errors.New("system disk layout changed; capture a new base")
+	}
+	regions := slices.Clone(layout.metadata)
+	for _, partition := range layout.Partitions {
+		if partition.Number != number {
+			regions = append(regions, region{offset: partition.Offset, size: partition.Size})
+		}
+	}
+	left, right := make([]byte, 4<<20), make([]byte, 4<<20)
+	for _, region := range regions {
+		for offset, remaining := region.offset, region.size; remaining > 0; {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			size := min(int64(len(left)), remaining)
+			if err := readAt(base, left[:size], offset); err != nil {
+				return err
+			}
+			if err := readAt(disk, right[:size], offset); err != nil {
+				return err
+			}
+			if !bytes.Equal(left[:size], right[:size]) {
+				return fmt.Errorf("system disk data outside the Windows partition changed at byte %d; capture a new base", offset)
+			}
+			offset += size
+			remaining -= size
+		}
+	}
+	return ctx.Err()
+}
 
 func Extract(ctx context.Context, dst *os.File, disk Image, layout Layout, number int) error {
 	partition, err := layout.Partition(number)
@@ -174,8 +211,8 @@ func (w *sparseWriter) Write(data []byte) (int, error) {
 }
 
 func ntfsSerial(image io.ReaderAt, offset int64, sector uint32) ([8]byte, error) {
-	var boot [512]byte
-	if err := readAt(image, boot[:], offset); err != nil {
+	boot := make([]byte, sector)
+	if err := readAt(image, boot, offset); err != nil {
 		return [8]byte{}, err
 	}
 	serial := [8]byte(boot[72:80])

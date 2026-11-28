@@ -174,10 +174,11 @@ func readHeader(disk Image, sector uint32, lba, total uint64) (header, error) {
 	if h.tableAt < 2 || h.tableAt >= total || sectors > total-h.tableAt {
 		return header{}, errors.New("GPT table is outside the disk")
 	}
-	h.table = make([]byte, tableLen)
-	if err := readAt(disk, h.table, int64(h.tableAt)*int64(sector)); err != nil {
+	table := make([]byte, sectors*uint64(sector))
+	if err := readAt(disk, table, int64(h.tableAt)*int64(sector)); err != nil {
 		return header{}, err
 	}
+	h.table = table[:tableLen]
 	if crc32.ChecksumIEEE(h.table) != binary.LittleEndian.Uint32(data[88:92]) {
 		return header{}, errors.New("invalid GPT table checksum")
 	}

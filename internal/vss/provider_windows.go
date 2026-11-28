@@ -153,17 +153,20 @@ func ownedSnapshotDirectory() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	state := filepath.Join(filepath.Dir(binary), "State")
-	if _, err = os.Stat(state); err != nil {
+	return snapshotDirectory(filepath.Join(filepath.Dir(binary), "State"))
+}
+
+func snapshotDirectory(state string) (string, error) {
+	if _, err := os.Stat(state); err != nil {
 		return "", err
 	}
 	directory := filepath.Join(state, "Snapshots")
 	return directory, os.MkdirAll(directory, 0700)
 }
 
-// RemoveOwnedSnapshots removes only the IDs recorded by this installation.
-func RemoveOwnedSnapshots(ctx context.Context) error {
-	directory, err := ownedSnapshotDirectory()
+// RemoveOwnedSnapshotsAt removes only the IDs recorded in the specified agent state.
+func RemoveOwnedSnapshotsAt(ctx context.Context, state string) error {
+	directory, err := snapshotDirectory(state)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}

@@ -12,6 +12,31 @@ Un test HTTPS automatisé confirme qu’un même client, avec la seule racine pr
 
 ## Reprendre ici
 
+### Reprendre la qualification de W10-REBOND
+
+**Avancement du 28 novembre 2026.** L’agent Windows expose `capture-system` pour créer une base GPT à chaud ou un delta de la partition Windows à partir d’une base RAW vérifiée. La commande exige une sortie sur un autre disque local, contrôle les deux GPT et exige que le cliché VSS expose une partition NTFS complète avec un secteur d’amorçage de secours identique au secteur principal. Elle libère le cliché avant de publier le résultat. Un changement de GPT ou de partition d’amorçage ou de récupération impose une nouvelle base. Les tests Go et `go vet` passent. Le [paquet Windows 0.0.2](bin/windows-system-capture-0.0.2/MigrationAgent-Setup.exe) est construit et prêt pour la qualification sur la VM 106. [Commandes de capture et de vérification](docs/system-disk.md#capture-à-chaud-depuis-windows)
+
+**Accès pour la reprise.** Le poste atteint le contrôleur sur TCP 8443. La VM Proxmox W10-REBOND utilise le nom Windows `DESKTOP-HAA7F4C`. Les suites locales de transfert et de reconstruction GPT ont été relancées avec succès.
+
+**Mise à niveau de l’agent.** Le passage de 0.0.1 à 0.0.2 sur la VM 106 a conservé l’enrôlement. Le [paquet 0.0.2 avec mise à niveau](bin/windows-agent-upgrade-0.0.2/MigrationAgent-Setup.exe) applique désormais une désinstallation du service, un nettoyage des clichés VSS enregistrés par l’agent et une installation du nouveau binaire avec le même enrôlement. Si le service échoue au démarrage, la procédure nettoie le service et tente une seule réinstallation du nouveau binaire. L’installation neuve exige toujours un fichier d’enrôlement. Le partage E$ de la VM 106 répond sur `192.168.3.19`.
+
+La nouvelle procédure a été rejouée sur la VM 106. L’installateur a renvoyé 0, le service 0.0.2 est en cours d’exécution et l’empreinte de l’enrôlement est restée identique. Le scénario avec échec forcé du démarrage reste à qualifier.
+
+**Règle de qualification.** Traiter W10-REBOND comme un serveur physique, comme toutes les sources. Passer par Windows et son agent pour l’inventaire, la capture et le transfert. Utiliser Proxmox uniquement côté cible. Une configuration source dépourvue d’accès à l’hyperviseur et à l’agent invité doit permettre le parcours complet.
+
+**Acquis au 27 novembre 2026.** Windows 10 Entreprise x64, build 19045, démarre en UEFI sur un disque GPT de 72 Gio avec secteurs logiques de 512 octets. La partition **4** (`C:`) est saine, en NTFS et déchiffrée. Le cliché VSS temporaire exposait **76 714 515 456 octets**, exactement la taille de la partition, avec `backupBootMatches=true`. Son retrait a été confirmé. Les accès Windows directs au partage E$ et au Planificateur de tâches fonctionnent. E: dispose de 87,5 Gio libres sur le second disque. F-SSD02 disposait d’environ 293 Gio libres.
+
+**Point d’arrêt.** La commande `capture` de l’agent installé refuse C: parce qu’elle couvre les volumes de données. Windows a bloqué le script de qualification par sa stratégie d’exécution. La tâche ponctuelle a été retirée. Le script et son journal restent sur E: pour diagnostic. La sauvegarde Proxmox de qualification a été annulée pendant l’attente du verrou. Aucune image, aucun transfert et aucune VM cible n’ont été produits.
+
+**Travail restant**
+
+1. **Vérifier le précontrôle sur W10-REBOND.** Utiliser le binaire installé 0.0.2, contrôler l’espace disponible sur E: et confirmer que ce volume appartient à un autre disque que C:.
+2. **Capturer une base et un delta depuis W10-REBOND.** Revalider l’espace de travail sur E: et identifier le rôle du second disque. Capturer la base à chaud depuis Windows, relever les empreintes, puis modifier un fichier témoin et capturer un delta lié à cette base.
+3. **Qualifier le transfert HTTPS.** Transférer la base et le delta au récepteur, interrompre un transfert après confirmation de blocs, puis vérifier la reprise au bon décalage, les empreintes reçues et l’absence de blocs renvoyés après publication.
+4. **Qualifier la cible Proxmox.** Créer une VM UEFI neuve sur le stockage cible, isolée avant le premier démarrage. Importer la base, appliquer le delta pendant que la cible est arrêtée et vérifier le SHA-256 de la partition 4 ainsi que les deux tables GPT. Démarrer la VM isolée, vérifier l’arrivée dans Windows et l’empreinte du fichier témoin, puis confirmer l’arrêt de la cible.
+5. **Consigner le verdict et valider le parcours du contrôleur.** Relever la build, la géométrie, les empreintes, les octets transférés et les durées. Après réussite, ajuster la règle de compatibilité pour la configuration qualifiée et rejouer une précopie depuis le contrôleur, avec accès à Windows côté source. Réserver toute bascule réelle à un créneau distinct, avec une mesure de la transaction côté client.
+
+
 
 **Parcours Web Proxmox.** La console filtre l’inventaire, actualise les VM et les stockages, et retrouve une tâche acceptée après fermeture du suivi dans le même onglet. Edge à 390 et 1320 px avec API simulée a confirmé la reprise avec un seul ordre de création et le retrait des sélections devenues indisponibles. Qualifier le parcours avec un jeton restreint sur le cluster de laboratoire. [Lire l’inventaire des hyperviseurs](docs/controller-web.md#lire-linventaire-des-hyperviseurs)
 

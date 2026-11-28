@@ -15,10 +15,16 @@ import (
 	"migrationagent-windows/internal/inventory"
 )
 
+var agentVersion = "0.0.2"
+
 func main() {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	args := os.Args[1:]
+	if len(args) == 1 && (args[0] == "--version" || args[0] == "version") {
+		fmt.Fprintln(os.Stdout, agentVersion)
+		return
+	}
 	step := commandName(args)
 	start := time.Now()
 	logs := agentLogDirectory()
@@ -45,10 +51,12 @@ func commandFailure(step string) (string, string) {
 		return "AGENT_SERVICE_INSTALL_FAILED", "Vérifier les droits administrateur, la configuration et l’état du service."
 	case "remove-service":
 		return "AGENT_SERVICE_REMOVE_FAILED", "Vérifier l’arrêt des opérations et le nettoyage des clichés VSS de l’agent."
-	case "capture", "snapshot-info":
+	case "capture", "capture-system", "snapshot-info":
 		return "CAPTURE_FAILED", "Vérifier le volume source, le cliché VSS et l’espace de travail."
 	case "send", "receive":
 		return "TRANSFER_FAILED", "Vérifier le réseau, les accès HTTPS et l’espace du récepteur."
+	case "gpt-info", "gpt-partition-hash":
+		return "DISK_VERIFY_FAILED", "Vérifier le disque, la géométrie GPT et la partition sélectionnée."
 	case "delta", "gpt-delta":
 		return "DELTA_FAILED", "Vérifier la capture et l’image de référence du delta."
 	case "apply", "gpt-apply", "gpt-apply-direct":
@@ -61,9 +69,9 @@ func commandFailure(step string) (string, string) {
 func commandName(args []string) string {
 	if len(args) != 0 {
 		switch args[0] {
-		case "inventory", "serve", "snapshot-info", "capture", "delta", "apply", "send", "receive",
+		case "inventory", "serve", "snapshot-info", "capture", "capture-system", "delta", "apply", "send", "receive",
 			"gpt-info", "gpt-extract", "gpt-partition-hash", "gpt-assemble", "gpt-delta", "gpt-apply",
-			"gpt-apply-direct", "service", "install-service", "remove-service":
+			"gpt-apply-direct", "service", "install-service", "remove-service", "upgrade-service":
 			return args[0]
 		}
 	}
@@ -86,12 +94,14 @@ func agentLogDirectory() string {
 func run(ctx context.Context, args []string, stdout, stderr io.Writer, provider inventory.Provider) int {
 	if len(args) > 0 {
 		switch args[0] {
-		case "service", "install-service", "remove-service":
+		case "service", "install-service", "remove-service", "upgrade-service":
 			return runService(ctx, args, stderr, provider)
 		case "snapshot-info":
 			return runSnapshotInfo(ctx, args[1:], stdout, stderr)
 		case "capture", "delta", "apply":
 			return runCopy(ctx, args, stdout, stderr)
+		case "capture-system":
+			return runCaptureSystem(ctx, args[1:], stdout, stderr)
 		case "send", "receive":
 			return runTransfer(ctx, args, stdout, stderr)
 		case "gpt-info", "gpt-extract", "gpt-partition-hash", "gpt-assemble", "gpt-delta", "gpt-apply", "gpt-apply-direct":
@@ -102,7 +112,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, provider 
 		return serve(ctx, stderr, provider)
 	}
 	if len(args) != 1 || args[0] != "inventory" {
-		fmt.Fprintln(stderr, "Usage: migrationagent <inventory|serve|snapshot-info|capture|delta|apply|send|receive|gpt-info|gpt-extract|gpt-partition-hash|gpt-assemble|gpt-delta|gpt-apply|gpt-apply-direct>")
+		fmt.Fprintln(stderr, "Usage: migrationagent <inventory|serve|snapshot-info|capture|capture-system|delta|apply|send|receive|gpt-info|gpt-extract|gpt-partition-hash|gpt-assemble|gpt-delta|gpt-apply|gpt-apply-direct>")
 		return 2
 	}
 

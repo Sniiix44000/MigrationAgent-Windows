@@ -2,7 +2,7 @@
 
 Le prototype assemble hors ligne une image disque RAW à partir d’un modèle du disque et d’une image plus récente de sa partition Windows. Il conserve la taille du disque, les identifiants GPT, la partition EFI et les autres partitions du modèle, y compris MSR et Recovery lorsqu’elles existent. La reconstruction vérifie les deux tables GPT, la géométrie de la partition remplacée et le numéro de série NTFS. [Disposition UEFI/GPT Windows](https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/configure-uefigpt-based-hard-drive-partitions?view=windows-11)
 
-Pour les commandes hors ligne de cette page, le modèle doit être une image GPT cohérente. La partition de remplacement doit venir du **même volume NTFS**, avec les mêmes taille et géométrie. La capture VSS du volume système et le travail sur périphérique bloc côté cible ont été réalisés avec des scripts de laboratoire. Les modes BIOS/MBR, le démarrage sécurisé et les volumes chiffrés exigent une qualification distincte.
+Pour les commandes hors ligne de cette page, le modèle doit être une image GPT cohérente. La partition de remplacement doit venir du **même volume NTFS**, avec les mêmes taille et géométrie. La [capture à chaud depuis Windows](#capture-à-chaud-depuis-windows) produit une base utilisable par ces commandes. Les modes BIOS/MBR, le démarrage sécurisé et les volumes chiffrés exigent une qualification distincte.
 
 ## Préparer les fichiers
 
@@ -70,3 +70,16 @@ Pour rejouer un delta depuis une référence donnée, ajouter `-expected-target-
 Après le redimensionnement de `C:` et de WinRE, le script de laboratoire a vérifié l’offset et la nouvelle taille de `C:`, la limite de lecture du cliché et la présence du secteur d’amorçage NTFS de secours. La validation du prochain démarrage dépend de l’achèvement du delta, du contrôle des régions hors VSS et de la vérification des deux GPT. La qualification des applications et la durée de la bascule restent à mesurer.
 
 [Architecture de migration](architecture.md) · [Transfert réseau](network-transfer.md)
+## Capture à chaud depuis Windows
+
+**Développé · À qualifier sur W10-REBOND.** La commande `capture-system` est incluse dans le paquet Windows 0.0.2. La création d’une base et d’un delta avec ce paquet, suivie du transfert et du démarrage de la cible isolée, reste à vérifier sur la VM 106. [Point de reprise de la qualification](../HANDOFF.md#reprendre-la-qualification-de-w10-rebond)
+
+Exécuter l’agent en administrateur, dans un dossier de travail existant sur un autre disque local. Prévoir assez d’espace pour la taille annoncée du disque source. La commande prend en charge un disque GPT avec une partition Windows NTFS déchiffrée, une partition EFI et, le cas échéant, des partitions MSR ou de récupération. Elle lit la partition Windows depuis VSS et les autres partitions depuis le disque source. Éviter toute opération de partitionnement et toute mise à jour de l’amorçage ou de la récupération pendant la capture.
+
+```powershell
+migrationagent.exe capture-system -output E:\Migration\system-base.raw
+Get-FileHash E:\Migration\system-base.raw -Algorithm SHA256
+migrationagent.exe capture-system -base E:\Migration\system-base.raw -output E:\Migration\system.delta
+```
+
+Le rapport JSON indique la taille du disque et du cliché, la taille de secteur et le numéro GPT de la partition Windows. Vérifier la base avec `gpt-info` et relever l’empreinte de la partition avec `gpt-partition-hash` en utilisant ce numéro. La base doit rester intacte pour la génération et l’application du delta. Si les GPT ou les données hors de la partition Windows ont changé, capturer une nouvelle base. Réutiliser `gpt-apply` ou `gpt-apply-direct` sur une cible arrêtée. La capture historique de volumes de données reste accessible via `capture`.

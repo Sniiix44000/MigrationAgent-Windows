@@ -183,3 +183,14 @@ go test -count=1 -run TestWindowsInventoryOverHTTP -v ./internal/api
 ```
 
 Le collecteur a été exécuté sur **Windows Server 2025 Standard Evaluation x64**, build **26100**, avec Windows PowerShell 5.1. La qualification sur Server 2016, 2019 et 2022 reste à faire, ainsi que la validation des différentes topologies et éditions. Pour chaque essai, comparer les données à `Get-Disk`, `Get-Partition`, `Get-Volume` et `Get-WindowsFeature`, puis vérifier les montages sans lettre, les secteurs 512e/4Kn lorsque disponibles et les configurations de réseau pertinentes.
+## Mettre à niveau l’agent Windows
+
+Sur une machine où MigrationAgent est déjà installé et enrôlé, lancer le nouvel installateur en administrateur en dehors d’une capture ou d’un transfert en cours. Il arrête et désinstalle le service existant, libère les clichés VSS enregistrés par l’agent, puis installe la nouvelle version et démarre son service. Il conserve l’enrôlement et les journaux. Si le démarrage échoue, il nettoie le service et tente une seule réinstallation de la nouvelle version. Un second échec est signalé par l’installateur.
+
+```powershell
+Start-Process -Wait -FilePath .\MigrationAgent-Setup.exe -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/SP-','/NORESTART'
+& "$env:ProgramFiles\MigrationAgent\migrationagent.exe" --version
+Get-Service MigrationAgent
+```
+
+Une installation neuve exige toujours le fichier d’enrôlement fourni par le contrôleur.

@@ -53,6 +53,8 @@ func runService(ctx context.Context, args []string, stderr io.Writer, provider i
 			err = installService(ctx, state, source)
 		case args[0] == "remove-service" && len(args) == 1:
 			err = removeService(ctx)
+		case args[0] == "upgrade-service" && len(args) == 2:
+			err = upgradeService(ctx, args[1])
 		default:
 			fmt.Fprintln(stderr, "[SERVICE_ARGUMENTS_INVALID] Vérifier les paramètres du service.")
 			return 2
@@ -66,15 +68,19 @@ func runService(ctx context.Context, args []string, stderr io.Writer, provider i
 }
 
 func installService(ctx context.Context, state, source string) error {
+	binary, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	return installServiceAt(ctx, binary, state, source)
+}
+
+func installServiceAt(ctx context.Context, binary, state, source string) error {
 	manager, err := mgr.Connect()
 	if err != nil {
 		return fmt.Errorf("Ouvrir le gestionnaire de services avec les droits administrateur (%w).", err)
 	}
 	defer manager.Disconnect()
-	binary, err := os.Executable()
-	if err != nil {
-		return err
-	}
 	current, err := manager.OpenService(windowsServiceName)
 	if err == nil {
 		defer current.Close()
@@ -133,6 +139,14 @@ func installService(ctx context.Context, state, source string) error {
 }
 
 func removeService(ctx context.Context) error {
+	binary, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	return removeServiceAt(ctx, binary)
+}
+
+func removeServiceAt(ctx context.Context, binary string) error {
 	manager, err := mgr.Connect()
 	if err != nil {
 		return err
@@ -141,10 +155,6 @@ func removeService(ctx context.Context) error {
 	current, err := manager.OpenService(windowsServiceName)
 	if err == nil {
 		defer current.Close()
-		binary, err := os.Executable()
-		if err != nil {
-			return err
-		}
 		if err = checkServiceOwner(current, binary); err != nil {
 			return err
 		}
@@ -157,7 +167,7 @@ func removeService(ctx context.Context) error {
 	} else if !errors.Is(err, windows.ERROR_SERVICE_DOES_NOT_EXIST) {
 		return err
 	}
-	if err = vss.RemoveOwnedSnapshots(ctx); err != nil {
+	if err = vss.RemoveOwnedSnapshotsAt(ctx, filepath.Join(filepath.Dir(binary), "State")); err != nil {
 		return fmt.Errorf("Libérer les clichés VSS enregistrés par l’agent (%w).", err)
 	}
 	if current != nil {

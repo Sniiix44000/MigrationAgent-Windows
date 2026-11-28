@@ -31,12 +31,7 @@ func (snapshotOpener) Open(ctx context.Context, path string) (Reader, error) {
 	if !snapshotPath.MatchString(path) {
 		return nil, errors.New("expected a local VSS shadow copy device path")
 	}
-	name, err := syscall.UTF16PtrFromString(path)
-	if err != nil {
-		return nil, err
-	}
-	handle, err := syscall.CreateFile(name, syscall.GENERIC_READ, syscall.FILE_SHARE_READ|syscall.FILE_SHARE_WRITE,
-		nil, syscall.OPEN_EXISTING, 0, 0)
+	handle, err := openReadDevice(path)
 	if err != nil {
 		return nil, fmt.Errorf("open VSS device: %w", err)
 	}
@@ -47,17 +42,51 @@ func (snapshotOpener) Open(ctx context.Context, path string) (Reader, error) {
 	return &snapshotReader{handle: handle, size: size, alignment: alignment}, nil
 }
 
-func geometry(handle syscall.Handle) (int64, uint32, error) {
+func OpenPhysicalDisk(number uint32, sector uint32, expectedBytes int64) (Reader, error) {
+	if sector != 512 && sector != 4096 {
+		return nil, errors.New("unsupported physical disk logical sector size")
+	}
+	handle, err := openReadDevice(fmt.Sprintf(`\\.\PhysicalDrive%d`, number))
+	if err != nil {
+		return nil, fmt.Errorf("open physical disk: %w", err)
+	}
+	size, err := deviceLength(handle)
+	if err == nil && (size <= 0 || size%int64(sector) != 0 || size != expectedBytes) {
+		err = errors.New("physical disk length differs from Windows storage geometry")
+	}
+	if err != nil {
+		return nil, errors.Join(err, syscall.CloseHandle(handle))
+	}
+	return &snapshotReader{handle: handle, size: size, alignment: sector}, nil
+}
+
+func openReadDevice(path string) (syscall.Handle, error) {
+	name, err := syscall.UTF16PtrFromString(path)
+	if err != nil {
+		return syscall.InvalidHandle, err
+	}
+	return syscall.CreateFile(name, syscall.GENERIC_READ, syscall.FILE_SHARE_READ|syscall.FILE_SHARE_WRITE,
+		nil, syscall.OPEN_EXISTING, 0, 0)
+}
+
+func deviceLength(handle syscall.Handle) (int64, error) {
 	var length [8]byte
 	var returned uint32
 	if err := syscall.DeviceIoControl(handle, diskGetLengthInfo, nil, 0, &length[0], uint32(len(length)), &returned, nil); err != nil {
-		return 0, 0, fmt.Errorf("query snapshot length: %w", err)
+		return 0, fmt.Errorf("query device length: %w", err)
 	}
 	if returned < 8 {
-		return 0, 0, errors.New("missing snapshot length")
+		return 0, errors.New("missing device length")
 	}
-	size := int64(binary.LittleEndian.Uint64(length[:]))
+	return int64(binary.LittleEndian.Uint64(length[:])), nil
+}
 
+func geometry(handle syscall.Handle) (int64, uint32, error) {
+	size, err := deviceLength(handle)
+	if err != nil {
+		return 0, 0, err
+	}
+	var returned uint32
 	var ntfs [512]byte
 	if err := syscall.DeviceIoControl(handle, getNTFSVolumeData, nil, 0, &ntfs[0], uint32(len(ntfs)), &returned, nil); err != nil {
 		return 0, 0, fmt.Errorf("query NTFS snapshot sector size: %w", err)
