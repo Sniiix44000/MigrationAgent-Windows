@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"encoding/base64"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -11,13 +12,35 @@ import (
 func TestProxmoxTargetReservation(t *testing.T) {
 	store := new(MemoryStore)
 	e := NewEngine(store, Simulator{}, false)
+	if err := e.SetWindowsProfileKey([]byte(base64.StdEncoding.EncodeToString(make([]byte, 32)))); err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api2/json/cluster/resources":
+			_, _ = w.Write([]byte(`{"data":[{"type":"qemu","vmid":127,"node":"pve01","status":"running"}]}`))
+		case "/api2/json/nodes/pve01/storage":
+			_, _ = w.Write([]byte(`{"data":[{"storage":"lvm","active":1}]}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+	previous := hypervisorClient
+	hypervisorClient = server.Client()
+	t.Cleanup(func() { hypervisorClient = previous })
 	h := NewHandler(e, map[string]Account{
 		"admin":      {Password: "test-password-admin", Role: "admin"},
 		"replicator": {Password: "test-password-replicator", Role: "replicate"},
 	}, false)
+	sealed, err := e.sealConnectionCredentials("cluster", &Credentials{Username: "test@pve!inventory", Password: "fixture"})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := store.Update(t.Context(), func(s *state) error {
 		s.Connections = append(s.Connections, storedConnection{
-			hypervisorConnection: hypervisorConnection{ID: "cluster", Platform: "proxmox", HasCredentials: true},
+			hypervisorConnection: hypervisorConnection{ID: "cluster", Platform: "proxmox", HasCredentials: true, Endpoint: server.URL},
+			SealedCredentials:    sealed,
 		})
 		return nil
 	}); err != nil {
@@ -25,11 +48,13 @@ func TestProxmoxTargetReservation(t *testing.T) {
 	}
 	body := strings.TrimSuffix(migrationBody, "}") + `,"proxmoxTarget":{"connectionId":"cluster","node":"pve01","vmId":127}}`
 	request(t, h, http.MethodPost, "/v1/migrations", body, "", "replicator", 403)
+	request(t, h, http.MethodPost, "/v1/migrations", strings.Replace(body, "pve01", "pve02", 1), "", "admin", 409)
+	request(t, h, http.MethodPost, "/v1/migrations", strings.Replace(body, "lvm", "missing", 1), "", "admin", 409)
 	m := fromJSON[Migration](t, request(t, h, http.MethodPost, "/v1/migrations", body, "", "admin", 201))
 	if m.ProxmoxTarget == nil || m.ProxmoxTarget.VMID != 127 {
 		t.Fatalf("target not saved: %+v", m.ProxmoxTarget)
 	}
-	other := strings.NewReplacer("pve01", "pve02", "windows", "other", "pve/127", "other-label").Replace(body)
+	other := strings.NewReplacer("windows", "other", "pve/127", "other-label").Replace(body)
 	request(t, h, http.MethodPost, "/v1/migrations", other, "", "admin", 409)
 	request(t, h, http.MethodPut, "/v1/migrations/"+m.ID, strings.Replace(body, "pve01", "pve02", 1), "", "admin", 409)
 	updated := fromJSON[Migration](t, request(t, h, http.MethodPut, "/v1/migrations/"+m.ID, migrationBody, "", "replicator", 200))
@@ -87,6 +112,9 @@ func TestLinkedTargetBlocksPrecopyBeforeAdapter(t *testing.T) {
 		t.Fatal(err)
 	}
 	runQueued(t, e)
+	if len(runner.calls) != 0 {
+		t.Fatal("the site adapter must not run when target verification fails")
+	}
 	if err := store.View(t.Context(), func(s *state) error {
 		for _, job := range s.Jobs {
 			if job.State != "failed" || job.FailureCode != "PROXMOX_TARGET_CHECK_FAILED" {

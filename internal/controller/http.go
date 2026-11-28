@@ -129,6 +129,17 @@ func NewHandler(e *Engine, accounts map[string]Account, anonymousDemo bool) http
 			sendError(w, err)
 			return
 		}
+		if target := m.ProxmoxTarget; target != nil {
+			report, err := e.inspectTarget(r.Context(), *m)
+			if err != nil {
+				sendError(w, err)
+				return
+			}
+			if report.VM == nil || report.VM.Node != target.Node || report.Storage == nil {
+				sendError(w, problem{strings.Join(report.Issues, " ")})
+				return
+			}
+		}
 		if m.IntervalMinutes > 0 {
 			next := now.Add(time.Duration(m.IntervalMinutes) * time.Minute)
 			m.NextCopyAt = &next
