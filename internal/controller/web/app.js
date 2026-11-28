@@ -599,6 +599,7 @@ const createVMFields = $('proxmox-create-fields');
 const createVMCheck = $('proxmox-create-check');
 const createVMNode = createVMForm.elements.node;
 let creationNodes;
+let creationStatusLookup;
 const pendingCreations = new Map();
 const targetStorage = $('migration-target-storage');
 const storageStatus = $('migration-storage-status');
@@ -724,6 +725,7 @@ targetVM.addEventListener('change', () => {
 
 createTarget.addEventListener('click', async () => {
   creationNodes?.abort();
+  creationStatusLookup?.abort();
   const id = targetConnection.value;
   const pendingCreation = pendingCreations.get(id);
   const preferredNode = targetVM.selectedOptions[0]?.dataset.node;
@@ -757,7 +759,10 @@ createVMDialog.addEventListener('cancel', event => {
   if (createVMClose.disabled) event.preventDefault();
 });
 createVMDialog.addEventListener('close', () => {
-  if (!createVMDialog.open) creationNodes?.abort();
+  if (!createVMDialog.open) {
+    creationNodes?.abort();
+    creationStatusLookup?.abort();
+  }
 });
 
 createVMForm.addEventListener('submit', async event => {
@@ -773,12 +778,13 @@ createVMForm.addEventListener('submit', async event => {
     const { task } = await post(base + '/vms', vm);
     pendingCreations.set(id, { vm, task });
     updateCreateTarget();
-    await checkCreation();
   } catch (failure) {
     createVMStatus.textContent = failure.message + ' Vérifiez le VMID sur Proxmox avant de renvoyer la demande.';
+    return;
   } finally {
     createVMClose.disabled = false;
   }
+  await checkCreation();
 });
 
 createVMCheck.addEventListener('click', checkCreation);
@@ -789,13 +795,16 @@ async function checkCreation() {
   if (!creation) return;
   const { vm, task } = creation;
   const statusPath = '/connections/' + encodeURIComponent(id) + '/nodes/' + encodeURIComponent(vm.node) + '/tasks/' + encodeURIComponent(task);
-  createVMClose.disabled = true;
+  creationStatusLookup?.abort();
+  const lookup = new AbortController();
+  creationStatusLookup = lookup;
   createVMCheck.hidden = true;
-  createVMStatus.textContent = 'Création en cours sur Proxmox…';
+  createVMStatus.textContent = 'Vérification en cours. Vous pouvez fermer cette fenêtre et reprendre le suivi plus tard.';
   try {
-    const signal = AbortSignal.timeout(30000);
+    const signal = AbortSignal.any([lookup.signal, AbortSignal.timeout(30000)]);
     while (!signal.aborted) {
       const { status, result } = await api(statusPath, { signal });
+      if (lookup.signal.aborted || !createVMDialog.open) return;
       if (status === 'stopped') {
         if (!result) throw new Error('Le résultat de la tâche Proxmox est indisponible.');
         pendingCreations.delete(id);
@@ -823,11 +832,10 @@ async function checkCreation() {
     }
     throw new Error('La création est toujours en cours.');
   } catch (failure) {
+    if (lookup.signal.aborted || !createVMDialog.open) return;
     const message = failure.name === 'TimeoutError' ? 'Le résultat de la création reste à vérifier.' : failure.message;
     createVMStatus.textContent = message + ' Tâche Proxmox ' + task;
     createVMCheck.hidden = false;
-  } finally {
-    createVMClose.disabled = false;
   }
 }
 
