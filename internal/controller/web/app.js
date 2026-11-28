@@ -58,6 +58,7 @@ function volumeMetrics(metrics) {
 }
 const button = (label, action, type = '', disabled = false) => '<button type="button" class="' + type +
   '" data-action="' + action + '"' + (disabled ? ' disabled' : '') + '>' + html(label) + '</button>';
+const reportURL = id => '/v1/migrations/' + encodeURIComponent(id) + '/report';
 
 async function api(path, options = {}) {
   const result = await fetch('/v1' + path, options);
@@ -397,6 +398,10 @@ function renderJournal() {
     latestJournalMigrations = options;
   }
   const migration = migrationFilter.value;
+  const report = $('journal-report');
+  report.hidden = !migration;
+  if (migration) report.href = reportURL(migration);
+  else report.removeAttribute('href');
   const query = searchText($('journal-filter').value.trim());
   const state = $('journal-state').value;
   const kind = $('journal-kind').value;
@@ -598,6 +603,7 @@ function detail(m, operation) {
     '<div><dt>Cible Proxmox</dt><dd>' + html(m.target) + '<small>' + html(m.storage) + '</small></dd></div></dl></div>' +
     operationMarkup +
     '<details class="migration-information" data-panel="information"' + (!operation && inventory ? ' open' : '') + '><summary>Informations de la migration</summary>' +
+    '<p class="info-note"><a href="' + reportURL(m.id) + '">Télécharger le dossier de diagnostic JSON</a></p>' +
     '<div class="metrics">' + metric('Budget de coupure', duration(m.budgetSeconds)) +
     metric('Dernière génération', generation ? date(generation.at) : 'En attente') + generationAge +
     metric('Dernière répétition', m.lastRehearsal ? duration(m.lastRehearsal.seconds) : 'En attente') + '</div>' +
