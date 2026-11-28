@@ -43,14 +43,15 @@ type Dashboard struct {
 }
 
 type migrationInput struct {
-	Name            string     `json:"name"`
-	Source          string     `json:"source"`
-	SourcePlatform  *string    `json:"sourcePlatform,omitempty"`
-	Target          string     `json:"target"`
-	Storage         string     `json:"storage"`
-	BudgetSeconds   int        `json:"budgetSeconds"`
-	IntervalMinutes int        `json:"intervalMinutes"`
-	Procedures      Procedures `json:"procedures"`
+	Name            string         `json:"name"`
+	Source          string         `json:"source"`
+	SourcePlatform  *string        `json:"sourcePlatform,omitempty"`
+	Target          string         `json:"target"`
+	Storage         string         `json:"storage"`
+	ProxmoxTarget   *ProxmoxTarget `json:"proxmoxTarget,omitempty"`
+	BudgetSeconds   int            `json:"budgetSeconds"`
+	IntervalMinutes int            `json:"intervalMinutes"`
+	Procedures      Procedures     `json:"procedures"`
 }
 
 type requestJob struct {
@@ -113,6 +114,17 @@ func NewHandler(e *Engine, accounts map[string]Account, anonymousDemo bool) http
 		if input.SourcePlatform != nil {
 			m.SourcePlatform = *input.SourcePlatform
 		}
+		if target := input.ProxmoxTarget; target != nil {
+			if !a.can("admin") || e.simulation {
+				sendError(w, errForbidden)
+				return
+			}
+			if target.ConnectionID == "" || !proxmoxName.MatchString(target.Node) || target.VMID < 100 || target.VMID > 999999999 {
+				sendError(w, problem{"référence de cible Proxmox invalide"})
+				return
+			}
+			m.ProxmoxTarget = target
+		}
 		if err := checkMigration(m); err != nil {
 			sendError(w, err)
 			return
@@ -122,9 +134,24 @@ func NewHandler(e *Engine, accounts map[string]Account, anonymousDemo bool) http
 			m.NextCopyAt = &next
 		}
 		err := e.store.Update(r.Context(), func(s *state) error {
+			if target := m.ProxmoxTarget; target != nil {
+				found := false
+				for _, connection := range s.Connections {
+					if connection.ID == target.ConnectionID && connection.Platform == "proxmox" && connection.HasCredentials {
+						found = true
+						break
+					}
+				}
+				if !found {
+					return problem{"sélectionnez une connexion Proxmox disposant d’un accès API"}
+				}
+			}
 			for _, other := range s.Migrations {
 				if strings.EqualFold(other.Source, m.Source) || strings.EqualFold(other.Target, m.Target) {
 					return problem{"la source ou la cible est déjà attribuée à une migration"}
+				}
+				if m.ProxmoxTarget != nil && other.ProxmoxTarget != nil && m.ProxmoxTarget.sameVM(*other.ProxmoxTarget) {
+					return problem{"cette VM Proxmox est déjà associée à une migration"}
 				}
 			}
 			s.Migrations[m.ID] = m
@@ -183,6 +210,9 @@ func NewHandler(e *Engine, accounts map[string]Account, anonymousDemo bool) http
 			}
 			if m.Source != input.Source || m.Target != input.Target || m.Storage != input.Storage {
 				return problem{"les paramètres de disque d’une migration sont fixes"}
+			}
+			if input.ProxmoxTarget != nil && (m.ProxmoxTarget == nil || *input.ProxmoxTarget != *m.ProxmoxTarget) {
+				return problem{"la référence de cible Proxmox est fixe"}
 			}
 			now := time.Now().UTC()
 			if m.Procedures != input.Procedures {

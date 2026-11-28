@@ -15,6 +15,7 @@ type Migration struct {
 	SourcePlatform     string            `json:"sourcePlatform,omitempty"`
 	Target             string            `json:"target"`
 	Storage            string            `json:"storage"`
+	ProxmoxTarget      *ProxmoxTarget    `json:"proxmoxTarget,omitempty"`
 	BudgetSeconds      int               `json:"budgetSeconds"`
 	IntervalMinutes    int               `json:"intervalMinutes"`
 	Procedures         Procedures        `json:"procedures"`
@@ -27,6 +28,17 @@ type Migration struct {
 	SourceFenced       bool              `json:"sourceFenced"`
 	ProductionOnTarget bool              `json:"productionOnTarget"`
 	ActiveJob          string            `json:"activeJob,omitempty"`
+}
+
+// ProxmoxTarget identifies a VM across the nodes of one connection.
+type ProxmoxTarget struct {
+	ConnectionID string `json:"connectionId"`
+	Node         string `json:"node"`
+	VMID         int    `json:"vmId"`
+}
+
+func (target ProxmoxTarget) sameVM(other ProxmoxTarget) bool {
+	return target.ConnectionID == other.ConnectionID && target.VMID == other.VMID
 }
 
 type Procedures struct {
