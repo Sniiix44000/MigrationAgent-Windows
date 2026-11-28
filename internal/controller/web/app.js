@@ -691,15 +691,28 @@ const migrationModal = $('migration-dialog');
 const migrationSubmit = $('migration-submit');
 const migrationClose = migrationForm.querySelector('[data-close]');
 const migrationError = $('migration-error');
+const linkedTarget = $('migration-linked-target');
 let storageLookup;
 let targetFromPicker = '';
 let storageFromPicker = '';
+
+function selectedProxmoxTarget() {
+  const option = targetVM.selectedOptions[0];
+  if (model.simulation || !option?.dataset.node || !option.dataset.vmId) return null;
+  return { connectionId: targetConnection.value, node: option.dataset.node, vmId: Number(option.dataset.vmId) };
+}
+
+function showLinkedTarget(target) {
+  linkedTarget.hidden = !target;
+  linkedTarget.textContent = target ? 'VM associée à la migration · ' + target.node + ' / VM ' + target.vmId : '';
+}
 
 function clearPickedTarget() {
   if (targetFromPicker && migrationForm.elements.target.value === targetFromPicker) {
     migrationForm.elements.target.value = '';
   }
   targetFromPicker = '';
+  showLinkedTarget(null);
 }
 
 function resetStorageLookup() {
@@ -761,6 +774,7 @@ migrationForm.elements.storage.addEventListener('input', () => {
 migrationForm.elements.target.addEventListener('input', () => {
   targetFromPicker = '';
   targetVM.value = '';
+  showLinkedTarget(null);
   resetStorageLookup();
 });
 
@@ -818,6 +832,7 @@ async function loadTargetVMs(id, signal) {
       const state = vmStates[vm.status];
       const option = new Option(state ? label + ' · ' + state : label, target);
       option.dataset.node = vm.node || '';
+      option.dataset.vmId = vm.id;
       targetVM.add(option);
     }
     targetVM.value = previous;
@@ -842,6 +857,7 @@ targetVM.addEventListener('change', () => {
     return;
   }
   targetFromPicker = migrationForm.elements.target.value = targetVM.value;
+  showLinkedTarget(selectedProxmoxTarget());
   loadTargetStorages(targetConnection.value, targetVM.selectedOptions[0].dataset.node);
   targetStatus.textContent = 'Vérifiez que ce libellé correspond à la clé de cible dans la configuration de l’adaptateur.';
 });
@@ -940,6 +956,7 @@ async function checkCreation() {
         targetLookup?.abort();
         const option = new Option(vm.name + ' (' + label + ')', label, true, true);
         option.dataset.node = vm.node;
+        option.dataset.vmId = vm.id;
         for (const existing of Array.from(targetVM.options)) {
           if (existing.value === label) existing.remove();
         }
@@ -989,6 +1006,7 @@ function migrationDialog(m, sourceVM) {
   $('migration-submit').textContent = m ? 'Enregistrer' : 'Créer la migration';
   for (const key of ['source', 'target', 'storage']) form.elements[key].readOnly = Boolean(m);
   if (m) {
+    showLinkedTarget(m.proxmoxTarget);
     form.elements.sourcePlatform.value = m.sourcePlatform ?? '';
     for (const key of ['name', 'source', 'target', 'storage', 'budgetSeconds', 'intervalMinutes']) form.elements[key].value = m[key];
     for (const key of ['fence', 'validate', 'traffic']) form.elements[key].value = m.procedures?.[key] ?? '';
@@ -1023,6 +1041,8 @@ migrationForm.addEventListener('submit', async event => {
   delete input.traffic;
   input.budgetSeconds = Number(input.budgetSeconds);
   input.intervalMinutes = Number(input.intervalMinutes);
+  const target = !editing && selectedProxmoxTarget();
+  if (target) input.proxmoxTarget = target;
   migrationSubmit.disabled = migrationClose.disabled = true;
   migrationError.hidden = true;
   try {
