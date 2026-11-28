@@ -72,6 +72,7 @@ func NewHandler(e *Engine, accounts map[string]Account, anonymousDemo bool) http
 	content, _ := fs.Sub(assets, "web")
 	mux.Handle("GET /", http.FileServerFS(content))
 	mux.HandleFunc("GET /v1/audit", e.readAudit)
+	mux.HandleFunc("GET /v1/migrations/{id}/report", e.downloadMigrationReport)
 	mux.HandleFunc("GET /v1/health", func(w http.ResponseWriter, r *http.Request) {
 		if err := e.store.View(r.Context(), func(*state) error { return nil }); err != nil {
 			respond(w, http.StatusServiceUnavailable, map[string]string{"status": "unavailable"})
