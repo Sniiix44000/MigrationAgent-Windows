@@ -116,6 +116,7 @@ function showPage() {
 
 const platformLabels = { proxmox: 'Proxmox VE', vmware: 'VMware vCenter', hyperv: 'Hyper‑V' };
 const sourceLabels = { ...platformLabels, physical: 'Machine physique', other: 'Autre hyperviseur' };
+const vmStates = { running: 'En marche', stopped: 'Arrêtée', POWERED_ON: 'En marche', POWERED_OFF: 'Arrêtée', SUSPENDED: 'Suspendue' };
 let savedConnections = [];
 
 async function loadConnections() {
@@ -158,11 +159,10 @@ async function showConnectionInventory(connection) {
     const machines = await api('/connections/' + encodeURIComponent(connection.id) + '/inventory', { signal: request.signal });
     if (!dialog.open || request.signal.aborted) return;
     status.textContent = machines.length ? machines.length + ' VM visibles' : 'Aucune VM visible avec ces droits.';
-    const labels = { running: 'En marche', stopped: 'Arrêtée', POWERED_ON: 'En marche', POWERED_OFF: 'Arrêtée', SUSPENDED: 'Suspendue' };
     list.innerHTML = machines.map((vm, index) =>
       '<div class="row"><strong>' + html(vm.name || vm.id) + '</strong><span>' + html(vm.id) +
       (vm.node ? '<small>' + html(vm.node) + '</small>' : '') +
-      '</span><div>' + html(labels[vm.status] || vm.status) +
+      '</span><div>' + html(vmStates[vm.status] || vm.status) +
       (allowed('replicate') ? '<div class="actions"><button type="button" data-source-vm="' + index +
         '">Utiliser comme source</button></div>' : '') + '</div></div>'
     ).join('');
@@ -603,6 +603,7 @@ function resetTargetLookup() {
 const targetPicker = $('migration-target-picker');
 const targetConnection = $('migration-target-connection');
 const targetVM = $('migration-target-vm');
+const targetRefresh = $('migration-target-refresh');
 const targetStatus = $('migration-target-status');
 const createTarget = $('migration-target-create');
 const createVMDialog = $('proxmox-create-dialog');
@@ -685,6 +686,7 @@ targetPicker.addEventListener('toggle', async () => {
   const signal = resetTargetLookup();
   targetConnection.replaceChildren(new Option('Sélectionner une connexion', ''));
   targetConnection.disabled = true;
+  targetRefresh.disabled = true;
   createTarget.disabled = true;
   targetStatus.textContent = 'Chargement des connexions…';
   try {
@@ -705,27 +707,50 @@ function updateCreateTarget() {
   createTarget.textContent = pendingCreations.has(id) ? 'Suivre la création de la VM' : 'Créer une VM sur cette connexion';
 }
 
-targetConnection.addEventListener('change', async () => {
+targetConnection.addEventListener('change', () => {
   const signal = resetTargetLookup();
   const id = targetConnection.value;
   updateCreateTarget();
-  targetStatus.textContent = id ? 'Lecture de l’inventaire…' : '';
-  if (!id) return;
+  targetRefresh.disabled = !id;
+  targetStatus.textContent = '';
+  if (id) loadTargetVMs(id, signal);
+});
+
+targetRefresh.addEventListener('click', () => {
+  targetLookup?.abort();
+  targetLookup = new AbortController();
+  loadTargetVMs(targetConnection.value, targetLookup.signal);
+});
+
+async function loadTargetVMs(id, signal) {
+  targetStatus.textContent = 'Lecture de l’inventaire…';
   try {
     const machines = await api('/connections/' + encodeURIComponent(id) + '/inventory', { signal });
     if (signal.aborted) return;
+    const previous = targetVM.value;
+    targetVM.replaceChildren(new Option('Sélectionner une VM', ''));
     for (const vm of machines) {
       const target = (vm.node || 'Proxmox') + ' / VM ' + vm.id;
-      const option = new Option(vm.name ? `${vm.name} (${target})` : target, target);
+      const label = vm.name ? `${vm.name} (${target})` : target;
+      const state = vmStates[vm.status];
+      const option = new Option(state ? label + ' · ' + state : label, target);
       option.dataset.node = vm.node || '';
       targetVM.add(option);
     }
+    targetVM.value = previous;
+    if (previous && !targetVM.value) {
+      clearPickedTarget();
+      resetStorageLookup();
+      targetVM.value = '';
+      targetStatus.textContent = 'La VM sélectionnée ne figure plus dans l’inventaire. Choisissez une autre cible.';
+    } else {
+      targetStatus.textContent = machines.length ? '' : 'Aucune VM visible avec ces droits.';
+    }
     targetVM.disabled = machines.length === 0;
-    targetStatus.textContent = machines.length ? '' : 'Aucune VM visible avec ces droits.';
   } catch (failure) {
     if (!signal.aborted) targetStatus.textContent = failure.message;
   }
-});
+}
 
 targetVM.addEventListener('change', () => {
   if (!targetVM.value) {
@@ -873,6 +898,7 @@ function migrationDialog(m, sourceVM) {
   resetTargetLookup();
   targetConnection.replaceChildren();
   targetConnection.disabled = true;
+  targetRefresh.disabled = true;
   createTarget.disabled = true;
   targetPicker.open = false;
   targetPicker.hidden = Boolean(m) || model.role !== 'admin';
