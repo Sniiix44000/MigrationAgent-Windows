@@ -64,3 +64,32 @@ func TestCreateProxmoxVM(t *testing.T) {
 		t.Fatal("invalid node accepted")
 	}
 }
+
+func TestReadProxmoxTaskStatus(t *testing.T) {
+	for _, tc := range []struct {
+		name, response string
+		want           proxmoxTaskStatus
+		wantError      bool
+	}{
+		{"running", `{"data":{"status":"running"}}`, proxmoxTaskStatus{Status: "running"}, false},
+		{"success", `{"data":{"status":"stopped","exitstatus":"OK"}}`, proxmoxTaskStatus{Status: "stopped", Result: "OK"}, false},
+		{"failed", `{"data":{"status":"stopped","exitstatus":"ERROR"}}`, proxmoxTaskStatus{Status: "stopped", Result: "ERROR"}, false},
+		{"missing result", `{"data":{"status":"stopped"}}`, proxmoxTaskStatus{}, true},
+		{"missing status", `{"data":{}}`, proxmoxTaskStatus{}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const task = "UPID:pve01:task"
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet || r.URL.Path != "/api2/json/nodes/pve01/tasks/"+task+"/status" {
+					t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+				}
+				_, _ = w.Write([]byte(tc.response))
+			}))
+			defer server.Close()
+			got, err := readProxmoxTaskStatus(t.Context(), server.Client(), server.URL, Credentials{}, "pve01", task)
+			if (err != nil) != tc.wantError || got != tc.want {
+				t.Fatalf("readProxmoxTaskStatus = %+v, %v, want %+v, error=%t", got, err, tc.want, tc.wantError)
+			}
+		})
+	}
+}

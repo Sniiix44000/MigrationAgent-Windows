@@ -108,6 +108,35 @@ func createProxmoxVM(ctx context.Context, client *http.Client, endpoint string, 
 	return response.Data, hypervisorResponse(status, err)
 }
 
+type proxmoxTaskStatus struct {
+	Status string `json:"status"`
+	Result string `json:"result"`
+}
+
+func readProxmoxTaskStatus(ctx context.Context, client *http.Client, endpoint string, credentials Credentials, node, task string) (proxmoxTaskStatus, error) {
+	var response struct {
+		Data struct {
+			Status string `json:"status"`
+			Result string `json:"exitstatus"`
+		} `json:"data"`
+	}
+	status, err := hypervisorRequest(ctx, client, http.MethodGet,
+		endpoint+"/api2/json/nodes/"+node+"/tasks/"+url.PathEscape(task)+"/status",
+		proxmoxTokenAuth(credentials), &response)
+	if err := hypervisorResponse(status, err); err != nil {
+		return proxmoxTaskStatus{}, err
+	}
+	switch response.Data.Status {
+	case "running":
+		return proxmoxTaskStatus{Status: "running"}, nil
+	case "stopped":
+		if strings.TrimSpace(response.Data.Result) != "" {
+			return proxmoxTaskStatus{Status: "stopped", Result: response.Data.Result}, nil
+		}
+	}
+	return proxmoxTaskStatus{}, problem{"le résultat de la tâche Proxmox est indisponible"}
+}
+
 func (e *Engine) registerProxmoxCreation(mux *http.ServeMux, adminOnly func(http.HandlerFunc) http.HandlerFunc, demo bool) {
 	access := func(w http.ResponseWriter, r *http.Request) (storedConnection, Credentials, bool) {
 		if demo || e.simulation {
@@ -175,20 +204,12 @@ func (e *Engine) registerProxmoxCreation(mux *http.ServeMux, adminOnly func(http
 		if !ok {
 			return
 		}
-		var response struct {
-			Data struct {
-				Status string `json:"status"`
-				Result string `json:"exitstatus"`
-			} `json:"data"`
-		}
-		status, err := hypervisorRequest(r.Context(), hypervisorClient, http.MethodGet,
-			connection.Endpoint+"/api2/json/nodes/"+node+"/tasks/"+url.PathEscape(task)+"/status",
-			proxmoxTokenAuth(credentials), &response)
-		if err := hypervisorResponse(status, err); err != nil {
+		status, err := readProxmoxTaskStatus(r.Context(), hypervisorClient, connection.Endpoint, credentials, node, task)
+		if err != nil {
 			sendError(w, err)
 			return
 		}
 		w.Header().Set("Cache-Control", "no-store")
-		respond(w, http.StatusOK, map[string]string{"status": response.Data.Status, "result": response.Data.Result})
+		respond(w, http.StatusOK, status)
 	}))
 }
