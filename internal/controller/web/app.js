@@ -17,6 +17,7 @@ let latestDetail = '';
 let latestList = '';
 let latestToolbar = '';
 let latestHistory = '';
+let latestJournalMigrations = '';
 let detailMigration = '';
 const journalPageSize = 30;
 let journalLimit = journalPageSize;
@@ -346,14 +347,16 @@ function renderJournal() {
   const migrationID = migrationFilter.value;
   const options = '<option value="">Toutes les migrations</option>' + model.migrations.map(m =>
     '<option value="' + html(m.id) + '">' + html(m.name) + '</option>').join('');
-  if (migrationFilter.innerHTML !== options) {
+  if (latestJournalMigrations !== options) {
     migrationFilter.innerHTML = options;
     if (migrationNames.has(migrationID)) migrationFilter.value = migrationID;
+    latestJournalMigrations = options;
   }
   const migration = migrationFilter.value;
   const query = searchText($('journal-filter').value.trim());
   const state = $('journal-state').value;
   const kind = $('journal-kind').value;
+  const filtered = Boolean(query || state || kind || migration);
   const matches = model.jobs.filter(j => (!migration || j.migrationId === migration) && (!kind || j.kind === kind) && (!state || j.state === state) &&
     [j.id, labelFor(j.migrationId), jobs[j.kind], j.failureCode, j.failureMessage,
       ...j.events.flatMap(e => [e.code, e.message, e.actor])]
@@ -371,11 +374,11 @@ function renderJournal() {
         (e.message ? ' · ' + html(e.message) : '') + '</li>').join('') +
       '</ol><a href="/v1/jobs/' + encodeURIComponent(j.id) + '/log">Télécharger le journal</a></div></details>';
   }).join('');
-  const settingHistory = query || state || kind || migration ? '' : [...(model.audit ?? [])].reverse().map(e => '<div class="row"><strong>' +
+  const settingHistory = filtered ? '' : [...(model.audit ?? [])].reverse().map(e => '<div class="row"><strong>' +
     html(({ migration_created: 'Migration créée', migration_updated: 'Paramètres modifiés',
       agent_enrolled: 'Agent enrôlé', agent_revoked: 'Enrôlement retiré' })[e.action] ?? e.action) + '</strong><span>' +
     html(labelFor(e.step)) + ' · ' + html(e.actor) + '</span><time datetime="' + html(e.at) + '">' + html(date(e.at)) + '</time></div>').join('');
-  const empty = query || state || kind || migration ? 'Aucune opération ne correspond aux filtres.' : 'Aucune opération enregistrée.';
+  const empty = filtered ? 'Aucune opération ne correspond aux filtres.' : 'Aucune opération enregistrée.';
   const markup = (operationHistory || '<p class="empty">' + empty + '</p>') +
     (settingHistory ? '<section class="journal-settings"><h2>Modifications des migrations et des agents</h2>' + settingHistory + '</section>' : '');
   if (markup !== latestHistory) {
@@ -383,6 +386,10 @@ function renderJournal() {
     latestHistory = markup;
   }
   $('journal-more').hidden = matches.length <= journalLimit;
+  $('journal-reset').hidden = !filtered;
+  const count = (matches.length > journalLimit ? journalLimit + ' sur ' : '') + matches.length +
+    (matches.length === 1 ? ' opération' : ' opérations');
+  if ($('journal-count').textContent !== count) $('journal-count').textContent = count;
 }
 
 function migrationCommands(m, active) {
@@ -1148,6 +1155,12 @@ for (const [id, event] of [['journal-filter', 'input'], ['journal-state', 'chang
 $('journal-more').addEventListener('click', () => {
   journalLimit += journalPageSize;
   renderJournal();
+});
+$('journal-reset').addEventListener('click', () => {
+  for (const id of ['journal-filter', 'journal-state', 'journal-kind', 'journal-migration']) $(id).value = '';
+  journalLimit = journalPageSize;
+  renderJournal();
+  $('journal-filter').focus();
 });
 $('list').addEventListener('click', event => {
   const row = event.target.closest('[data-row]');
