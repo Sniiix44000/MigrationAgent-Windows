@@ -24,9 +24,12 @@ func runSystemDisk(ctx context.Context, args []string, stdout, stderr io.Writer)
 	var partition *int
 	var output, input *string
 	var check *bool
+	var infoTarget *string
 	var expectedSHA256, expectedTargetSHA256 *string
 	direct := command == "gpt-apply-direct"
-	if command != "gpt-info" {
+	if command == "gpt-info" {
+		infoTarget = flags.String("target", "", "offline Linux block device to inspect without writing")
+	} else {
 		partition = flags.Int("partition", 0, "one-based GPT partition number")
 		if direct {
 			output = flags.String("target", "", "offline Linux block device to update in place")
@@ -49,7 +52,9 @@ func runSystemDisk(ctx context.Context, args []string, stdout, stderr io.Writer)
 		}
 		return 2
 	}
-	if flags.NArg() != 0 || *disk == "" || (*sector != 512 && *sector != 4096) ||
+	hasInfoTarget := infoTarget != nil && *infoTarget != ""
+	hasDiskImage := *disk != ""
+	if flags.NArg() != 0 || hasDiskImage == hasInfoTarget || (*sector != 512 && *sector != 4096) ||
 		(partition != nil && *partition <= 0) || (output != nil && *output == "") || (input != nil && *input == "") {
 		flags.Usage()
 		return 2
@@ -69,6 +74,8 @@ func runSystemDisk(ctx context.Context, args []string, stdout, stderr io.Writer)
 		}
 		hashes := systemdisk.DirectHashes{Final: finalHash, Target: targetHash}
 		err = applyDirect(ctx, stdout, *disk, *output, *input, uint32(*sector), *partition, *check, hashes)
+	} else if hasInfoTarget {
+		err = directTargetInfo(stdout, *infoTarget, uint32(*sector))
 	} else {
 		err = systemDisk(ctx, stdout, command, *disk, uint32(*sector), partition, output, input)
 	}
@@ -80,6 +87,19 @@ func runSystemDisk(ctx context.Context, args []string, stdout, stderr io.Writer)
 		return 1
 	}
 	return 0
+}
+
+func directTargetInfo(stdout io.Writer, path string, sector uint32) error {
+	target, err := openDirectTarget(path, true)
+	if err != nil {
+		return err
+	}
+	defer target.Close()
+	layout, err := systemdisk.ReadLayout(target, sector)
+	if err != nil {
+		return err
+	}
+	return json.NewEncoder(stdout).Encode(layout)
 }
 
 func directSHA256(value string) (*[sha256.Size]byte, error) {

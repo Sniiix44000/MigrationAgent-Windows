@@ -132,6 +132,10 @@ func NewHandler(e *Engine, accounts map[string]Account, anonymousDemo bool) http
 			return
 		}
 		if target := m.ProxmoxTarget; target != nil {
+			if target.Disk != (proxmoxDisk{}) && !target.Disk.belongsTo(target.VMID, m.Storage) {
+				sendError(w, problem{"référence de disque Proxmox invalide pour cette VM et ce stockage"})
+				return
+			}
 			report, err := e.inspectTarget(r.Context(), *m, false)
 			if err != nil {
 				sendError(w, err)
@@ -139,6 +143,10 @@ func NewHandler(e *Engine, accounts map[string]Account, anonymousDemo bool) http
 			}
 			if report.VM == nil || report.VM.Node != target.Node || report.Storage == nil {
 				sendError(w, problem{strings.Join(report.Issues, " ")})
+				return
+			}
+			if report.DiskIssue != "" {
+				sendError(w, problem{report.DiskIssue})
 				return
 			}
 		}

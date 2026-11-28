@@ -47,7 +47,9 @@ type hookFailure string
 var hookFailures = map[hookFailure]string{
 	"target_not_stopped":  "la VM cible doit être arrêtée avant cette étape",
 	"disk_binding":        "le disque Proxmox ne correspond plus à la cible configurée",
-	"target_binding":      "la cible de l’adaptateur ne correspond pas à la connexion, au nœud ou au VMID de la migration. Vérifiez la clé de cible et la configuration de l’adaptateur",
+	"disk_unprepared":     "la GPT ou la partition système du disque cible est invalide, ou la capacité diffère de l’inventaire source. Vérifiez le disque préparé et la version de l’agent Linux",
+	"target_binding":      "la cible de l’adaptateur ne correspond pas à la connexion, au nœud, au VMID ou au disque de la migration. Vérifiez la clé de cible et la configuration de l’adaptateur",
+	"disk_unconfirmed":    "l’adaptateur n’a pas confirmé le disque système enregistré. Vérifiez sa configuration et sa version",
 	"network_isolation":   "la configuration de la VM ne garantit pas son isolement",
 	"target_agent":        "l’agent d’écriture sur Proxmox est absent ou inexécutable",
 	"target_staging":      "le répertoire de préparation Proxmox est indisponible",
@@ -113,14 +115,22 @@ func (h Hooks) Run(ctx context.Context, op Operation) (Metrics, error) {
 		}
 		return Metrics{}, errors.New("adaptateur en échec ou interrompu")
 	}
-	if output.Len() == 0 {
-		return Metrics{}, nil
+	return readHookMetrics(op, output.Bytes())
+}
+
+func readHookMetrics(op Operation, output []byte) (Metrics, error) {
+	var result struct {
+		Metrics
+		VerifiedTargetDisk proxmoxDisk `json:"verifiedTargetDisk"`
 	}
-	var result Metrics
-	if err = json.Unmarshal(output.Bytes(), &result); err != nil {
+	if len(output) != 0 && json.Unmarshal(output, &result) != nil {
 		return Metrics{}, errors.New("métriques invalides")
 	}
-	return result, nil
+	if target := op.Migration.ProxmoxTarget; target != nil && target.Disk != (proxmoxDisk{}) &&
+		(op.Phase == "preflight" || op.Phase == "check_cutover") && result.VerifiedTargetDisk != target.Disk {
+		return Metrics{}, hookFailure("disk_unconfirmed")
+	}
+	return result.Metrics, nil
 }
 
 type boundedOutput struct{ bytes.Buffer }

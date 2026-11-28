@@ -752,6 +752,9 @@ const pendingCreations = new Map();
 const targetStorage = $('migration-target-storage');
 const storageRefresh = $('migration-storage-refresh');
 const storageStatus = $('migration-storage-status');
+const targetDisks = $('migration-target-disks');
+const targetDiskLabel = $('migration-target-disk-label');
+const targetDisk = $('migration-target-disk');
 const migrationForm = $('migration-form');
 const migrationModal = $('migration-dialog');
 const migrationSubmit = $('migration-submit');
@@ -759,6 +762,8 @@ const migrationClose = migrationForm.querySelector('[data-close]');
 const migrationError = $('migration-error');
 const linkedTarget = $('migration-linked-target');
 let storageLookup;
+let diskLookup;
+let diskLookupKey = '';
 let targetFromPicker = '';
 let storageFromPicker = '';
 
@@ -804,8 +809,53 @@ async function loadTargetNetwork() {
   }
 }
 
+function resetTargetDisks() {
+  diskLookup?.abort();
+  diskLookupKey = '';
+  targetDisks.replaceChildren();
+  targetDisk.replaceChildren();
+  targetDiskLabel.hidden = true;
+}
+
+async function loadTargetDisks() {
+  const target = selectedProxmoxTarget();
+  const storage = migrationForm.elements.storage.value.trim();
+  const key = JSON.stringify([target, storage]);
+  if (key !== diskLookupKey) resetTargetDisks();
+  if (!target || !/^[A-Za-z][A-Za-z0-9_.-]*$/.test(storage)) return;
+  diskLookup?.abort();
+  diskLookupKey = key;
+  diskLookup = new AbortController();
+  const { signal } = diskLookup;
+  const path = '/connections/' + encodeURIComponent(target.connectionId) +
+    '/nodes/' + encodeURIComponent(target.node) + '/vms/' + target.vmId +
+    '/disks?storage=' + encodeURIComponent(storage);
+  targetDisks.textContent = 'Lecture des disques configurés…';
+  try {
+    const disks = await api(path, { signal });
+    if (signal.aborted) return;
+    const previous = targetDisk.selectedOptions[0];
+    targetDisk.replaceChildren(new Option('Association par la configuration de l’adaptateur', ''));
+    for (const disk of disks) {
+      const option = new Option(disk.slot + ' · ' + disk.volume, JSON.stringify(disk));
+      targetDisk.add(option);
+    }
+    if (previous?.value && !Array.from(targetDisk.options).some(option => option.value === previous.value)) {
+      previous.textContent = 'Disque sélectionné introuvable · ' + JSON.parse(previous.value).volume;
+      previous.dataset.unavailable = 'true';
+      targetDisk.add(previous);
+    }
+    targetDisk.value = previous?.value || '';
+    targetDiskLabel.hidden = !disks.length && !targetDisk.value;
+    targetDisks.textContent = disks.length ? '' : 'Aucun disque candidat rattaché à la VM sur le stockage sélectionné.';
+  } catch (failure) {
+    if (!signal.aborted) targetDisks.textContent = 'Disques configurés indisponibles. ' + failure.message;
+  }
+}
+
 function resetStorageLookup() {
   storageLookup?.abort();
+  resetTargetDisks();
   if (storageFromPicker && migrationForm.elements.storage.value === storageFromPicker) {
     migrationForm.elements.storage.value = '';
   }
@@ -828,7 +878,7 @@ async function loadTargetStorages(connection, node, refresh = false) {
     const path = '/connections/' + encodeURIComponent(connection) + '/nodes/' + encodeURIComponent(node) + '/storages';
     const storages = await api(path, { signal });
     if (signal.aborted) return;
-    const previous = targetStorage.value;
+    const previous = targetStorage.value || storageFromPicker;
     targetStorage.replaceChildren(new Option('Sélectionner un stockage', ''));
     for (const storage of storages) {
       const capacity = storage.freeBytes == null ? '' : ' · ' + bytes(storage.freeBytes) + ' libres';
@@ -842,6 +892,7 @@ async function loadTargetStorages(connection, node, refresh = false) {
       storageStatus.textContent = 'Le stockage sélectionné ne figure plus dans la liste. Choisissez un autre stockage.';
     } else {
       storageStatus.textContent = storages.length ? '' : 'Aucun stockage actif pour les disques de VM sur ce nœud.';
+      if (refresh) loadTargetDisks();
     }
   } catch (failure) {
     if (!signal.aborted) storageStatus.textContent = failure.message;
@@ -855,19 +906,14 @@ storageRefresh.addEventListener('click', () => {
 targetStorage.addEventListener('change', () => {
   if (targetStorage.value || storageFromPicker) migrationForm.elements.storage.value = targetStorage.value;
   storageFromPicker = targetStorage.value;
+  loadTargetDisks();
 });
 migrationForm.elements.storage.addEventListener('input', () => {
   storageFromPicker = '';
   targetStorage.value = '';
+  resetTargetDisks();
 });
-migrationForm.elements.target.addEventListener('input', () => {
-  targetFromPicker = '';
-  targetVM.value = '';
-  showLinkedTarget(null);
-  resetStorageLookup();
-  resetTargetNetwork();
-});
-
+migrationForm.elements.storage.addEventListener('change', loadTargetDisks);
 targetPicker.addEventListener('toggle', async () => {
   if (!targetPicker.open || !$('migration-dialog').open || editing || !targetConnection.disabled) return;
   const signal = resetTargetLookup();
@@ -933,7 +979,10 @@ async function loadTargetVMs(id, signal) {
       targetStatus.textContent = 'La VM sélectionnée ne figure plus dans l’inventaire. Choisissez une autre cible.';
     } else {
       targetStatus.textContent = machines.length ? '' : 'Aucune VM visible avec ces droits.';
-      if (targetVM.value) loadTargetNetwork();
+      if (targetVM.value) {
+        loadTargetNetwork();
+        loadTargetDisks();
+      }
     }
     targetVM.disabled = machines.length === 0;
   } catch (failure) {
@@ -951,6 +1000,7 @@ targetVM.addEventListener('change', () => {
   showLinkedTarget(selectedProxmoxTarget());
   loadTargetStorages(targetConnection.value, targetVM.selectedOptions[0].dataset.node);
   loadTargetNetwork();
+  loadTargetDisks();
   targetStatus.textContent = 'Vérifiez que ce libellé correspond à la clé de cible dans la configuration de l’adaptateur.';
 });
 
@@ -1117,7 +1167,10 @@ async function checkCreation() {
         targetVM.value = label;
         targetVM.disabled = false;
         targetVM.dispatchEvent(new Event('change'));
-        if (vm.storage) migrationForm.elements.storage.value = vm.storage;
+        if (vm.storage) {
+          storageFromPicker = migrationForm.elements.storage.value = vm.storage;
+          loadTargetDisks();
+        }
         targetStatus.textContent = vm.storage
           ? 'VM et disque vierge créés. Initialisez le disque avec la référence avant la première précopie.'
           : 'VM créée. Choisissez le stockage et vérifiez la clé de cible dans la configuration de l’adaptateur.';
@@ -1199,7 +1252,16 @@ migrationForm.addEventListener('submit', async event => {
   input.budgetSeconds = Number(input.budgetSeconds);
   input.intervalMinutes = Number(input.intervalMinutes);
   const target = !editing && selectedProxmoxTarget();
-  if (target) input.proxmoxTarget = target;
+  if (target) {
+    if (targetDisk.selectedOptions[0]?.dataset.unavailable) {
+      migrationError.textContent = 'Le disque système sélectionné est introuvable. Vérifiez le stockage et choisissez le disque préparé.';
+      migrationError.hidden = false;
+      migrationError.scrollIntoView({ block: 'nearest' });
+      return;
+    }
+    if (targetDisk.value) target.disk = JSON.parse(targetDisk.value);
+    input.proxmoxTarget = target;
+  }
   migrationSubmit.disabled = migrationClose.disabled = true;
   migrationError.hidden = true;
   try {
@@ -1413,6 +1475,13 @@ function targetNetworkMarkup(network) {
   ).join('') + '</ul>';
 }
 
+function targetDiskMarkup(disks, bindingForDisk = () => '') {
+  if (!disks.length) return '<p>Aucun disque candidat rattaché à la VM sur le stockage sélectionné.</p>';
+  return '<ul>' + disks.map(disk =>
+    '<li><strong>' + html(disk.slot) + '</strong> · <code>' + html(disk.volume) +
+    '</code>' + bindingForDisk(disk) + '</li>').join('') + '</ul>';
+}
+
 async function loadTargetReport() {
   targetReportLookup?.abort();
   targetReportLookup = new AbortController();
@@ -1429,30 +1498,28 @@ async function loadTargetReport() {
     const networkReport = report.networkIssue ? '<p>' + html(report.networkIssue) + '</p>' :
       report.network ? targetNetworkMarkup(report.network) : '';
     let diskReport = '';
-    if (report.diskIssue) {
-      diskReport = '<p>' + html(report.diskIssue) + '</p>';
-    } else if (report.disks) {
-      diskReport = report.disks.length
-        ? '<ul>' + report.disks.map(disk => {
-          let binding = '';
-          if (!report.issues.length && report.targetName && vm) {
-            const fields = {
-              connectionId: report.connectionId,
-              vmid: Number(vm.id),
-              slot: disk.slot,
-              volume: disk.volume
-            };
-            binding = '<details><summary>Paramètres pour l’adaptateur</summary>' +
-              '<p>Dans <code>proxmox-disks.json</code>, reportez ces champs dans l’entrée <code>targets</code> nommée <code>' +
-              html(report.targetName) + '</code>.</p><pre>' + html(JSON.stringify(fields, null, 2)) + '</pre></details>';
-          }
-          return '<li><strong>' + html(disk.slot) + '</strong> · <code>' + html(disk.volume) + '</code>' + binding + '</li>';
-        }).join('') + '</ul>'
-        : '<p>Aucun disque candidat rattaché à la VM sur le stockage sélectionné.</p>';
+    if (report.diskIssue) diskReport = '<p>' + html(report.diskIssue) + '</p>';
+    if (report.disks) {
+      diskReport += targetDiskMarkup(report.disks, disk => {
+        if (report.issues.length || !report.targetName || !vm) return '';
+        if (report.selectedDisk && (
+          disk.slot !== report.selectedDisk.slot || disk.volume !== report.selectedDisk.volume
+        )) return '';
+        const fields = {
+          connectionId: report.connectionId,
+          vmid: Number(vm.id),
+          slot: disk.slot,
+          volume: disk.volume
+        };
+        return '<details><summary>Paramètres pour l’adaptateur</summary>' +
+          '<p>Dans <code>proxmox-disks.json</code>, reportez ces champs dans l’entrée <code>targets</code> nommée <code>' +
+          html(report.targetName) + '</code>.</p><pre>' + html(JSON.stringify(fields, null, 2)) + '</pre></details>';
+      });
     }
     targetReportData.innerHTML = '<div class="metrics">' +
       (vm ? metric('VM', vm.name || vm.id) + metric('Nœud actuel', vm.node) + metric('État', vmStates[vm.status] ?? vm.status) : '') +
       (report.connectionId ? metric('Identifiant de connexion', report.connectionId) : '') +
+      (report.selectedDisk ? metric('Disque système enregistré', report.selectedDisk.slot + ' · ' + report.selectedDisk.volume) : '') +
       (report.storage ? metric('Stockage', report.storage.id) + metric('Espace libre', bytes(report.storage.freeBytes)) : '') +
       metric('Heure du relevé', date(report.observedAt)) + '</div>' +
       (report.issues.length ? '<ul>' + report.issues.map(issue => '<li>' + html(issue) + '</li>').join('') + '</ul>' : '') +

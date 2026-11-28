@@ -47,6 +47,13 @@ class DiskHookTest(unittest.TestCase):
             self.assertEqual(hook.execute(self.config, self.operation), {"sha256": self.sha, "bytesWritten": 512})
             self.assertEqual(run.call_args.args[-2:], ("-target", "/dev/test"))
 
+    def test_target_slot_cannot_be_reconfigured_as_a_cdrom(self):
+        target = self.config["targets"]["target"]
+        with patch.object(hook, "run", return_value="sata0: lab:vm-127-disk-0,media=cdrom"):
+            with self.assertRaises(hook.HookFailure) as failure:
+                hook.vm_disk(target, "lab")
+            self.assertEqual(failure.exception.code, "disk_binding")
+
     def test_delta_mismatch_never_calls_the_agent(self):
         self.delta.write_bytes(b"MAWDLT02" + bytes(72))
         with patch.object(hook, "target_device") as device, patch.object(hook, "run") as run:
@@ -79,6 +86,33 @@ class DiskHookTest(unittest.TestCase):
                 hook.execute(self.config, self.operation)
             self.assertEqual(failure.exception.code, "target_binding")
             action.assert_not_called()
+
+    def test_linked_system_disk_must_match_before_the_adapter_runs(self):
+        self.config["targets"]["target"]["connectionId"] = "lab"
+        self.operation["phase"] = "preflight"
+        disk = {"slot": "sata0", "volume": "lab:vm-127-disk-0"}
+        linked = {"connectionId": "lab", "node": "pve01", "vmId": 127, "disk": disk}
+        self.operation["migration"]["proxmoxTarget"] = linked
+        with patch.object(Path, "resolve", return_value=Path("/etc/pve/nodes/pve01")), patch.object(
+            hook, "vm_action", return_value={}
+        ) as action:
+            self.assertEqual(hook.execute(self.config, self.operation), {"verifiedTargetDisk": disk})
+            action.assert_called_once()
+            action.reset_mock()
+            for mismatched in [dict(disk, slot="sata1"), dict(disk, volume="lab:vm-127-disk-1"), {}]:
+                with self.subTest(disk=mismatched):
+                    linked["disk"] = mismatched
+                    with self.assertRaises(hook.HookFailure) as failure:
+                        hook.execute(self.config, self.operation)
+                    self.assertEqual(failure.exception.code, "target_binding")
+            action.assert_not_called()
+            linked["disk"] = dict(disk, slot="sata1")
+            self.operation["phase"] = "apply"
+            with patch.object(hook, "target_device") as device:
+                with self.assertRaises(hook.HookFailure) as failure:
+                    hook.execute(self.config, self.operation)
+                self.assertEqual(failure.exception.code, "target_binding")
+                device.assert_not_called()
 
     def test_read_only_check_rejects_an_incomplete_target(self):
         self.operation.update(phase="verify", metrics={"sha256": self.sha})
@@ -140,6 +174,7 @@ class DiskHookTest(unittest.TestCase):
 
     def test_precopy_preflight_checks_agent_and_staging(self):
         self.operation["phase"] = "preflight"
+        self.operation["migration"]["proxmoxTarget"] = None
         target = self.config["targets"]["target"]
         with patch.object(hook, "vm_disk", return_value=("127", target["volume"], {})), patch.object(
             hook, "require_network_isolation"
@@ -153,6 +188,34 @@ class DiskHookTest(unittest.TestCase):
             with self.assertRaises(hook.HookFailure) as failure:
                 hook.execute(self.config, self.operation)
             self.assertEqual(failure.exception.code, "target_staging")
+
+    def test_linked_preflight_checks_the_prepared_gpt(self):
+        target = self.config["targets"]["target"]
+        target["connectionId"] = "lab"
+        size = 72 * 1024**3
+        disk = {"slot": target["slot"], "volume": target["volume"]}
+        self.operation["phase"] = "preflight"
+        self.operation["migration"].update(
+            proxmoxTarget={"connectionId": "lab", "node": "pve01", "vmId": 127, "disk": disk},
+            inventory={"diskBytes": size},
+        )
+        with patch.object(hook, "check_linked_target"), patch.object(
+            hook, "vm_disk", return_value=("127", target["volume"], {})
+        ), patch.object(hook, "require_network_isolation"), patch.object(
+            hook, "resolve_device", return_value="/dev/test"
+        ), patch.object(hook, "run") as run:
+            ready = {"diskBytes": size, "partitions": [{"number": 3, "kind": "basic"}]}
+            run.side_effect = ["status: stopped", json.dumps(ready)]
+            self.assertEqual(hook.execute(self.config, self.operation), {"verifiedTargetDisk": disk})
+            agent = str(Path(self.config["agent"]).resolve())
+            self.assertEqual(run.call_args.args, (agent, "gpt-info", "-target", "/dev/test"))
+            for invalid in (dict(ready, diskBytes=size - 512), dict(ready, partitions=[]),
+                            subprocess.CalledProcessError(1, "gpt-info")):
+                with self.subTest(layout=invalid):
+                    run.side_effect = ["status: stopped", json.dumps(invalid) if isinstance(invalid, dict) else invalid]
+                    with self.assertRaises(hook.HookFailure) as failure:
+                        hook.execute(self.config, self.operation)
+                    self.assertEqual(failure.exception.code, "disk_unprepared")
 
     def test_rehearsal_refuses_to_reuse_the_migration_vm(self):
         self.operation.update(kind="rehearsal", phase="prepare_rehearsal")

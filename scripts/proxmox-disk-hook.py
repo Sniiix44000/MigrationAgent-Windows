@@ -75,7 +75,8 @@ def vm_disk(config, storage):
         for line in run(QM, "config", vmid, "--current", "1").splitlines()
         if ": " in line
     )
-    if "lock" in options or options.get(slot, "").split(",", 1)[0] != volume:
+    slot_settings = options.get(slot, "").split(",")
+    if "lock" in options or slot_settings[0] != volume or "media=cdrom" in slot_settings[1:]:
         raise HookFailure("disk_binding", "VM is locked or its disk binding changed")
     return vmid, volume, options
 
@@ -150,7 +151,7 @@ def vm_action(config, operation, agent_path):
             raise HookFailure("target_not_stopped", "preflight requires the target stopped")
         if migration.get("sourceFenced"):
             raise ValueError("preflight requires the source still available")
-        resolve_device(volume)
+        device = resolve_device(volume)
         try:
             agent = absolute_path(agent_path)
             if not agent.is_file() or not os.access(agent, os.X_OK):
@@ -162,6 +163,8 @@ def vm_action(config, operation, agent_path):
                 raise ValueError("staging path must be a directory")
         except (OSError, TypeError, ValueError) as failure:
             raise HookFailure("target_staging", "Proxmox staging directory is unavailable") from failure
+        if (migration.get("proxmoxTarget") or {}).get("disk"):
+            check_prepared_disk(agent, device, config.get("partition"), migration)
         if phase == "preflight":
             return {}
         rehearsal = migration["lastRehearsal"]["seconds"]
@@ -192,6 +195,20 @@ def vm_action(config, operation, agent_path):
     if run(QM, "status", vmid).strip() != "status: stopped":
         raise ValueError("target VM did not shut down cleanly")
     return {}
+
+
+def check_prepared_disk(agent, device, partition, migration):
+    try:
+        layout = json.loads(run(str(agent), "gpt-info", "-target", str(device)))
+        if type(partition) is not int or not any(
+            item["number"] == partition and item["kind"] == "basic" for item in layout["partitions"]
+        ):
+            raise ValueError("configured system partition is absent")
+        source_size = (migration.get("inventory") or {}).get("diskBytes")
+        if source_size and layout["diskBytes"] != source_size:
+            raise ValueError("target GPT size differs from the source disk size")
+    except (KeyError, OSError, TypeError, ValueError, subprocess.SubprocessError) as failure:
+        raise HookFailure("disk_unprepared", "target GPT or system partition is not prepared") from failure
 
 
 def rehearsal_action(config, target, operation):
@@ -270,7 +287,10 @@ def execute(config, operation):
     if target["source"] != migration["source"]:
         raise ValueError("source does not match the configured target")
     if phase in VM_PHASES:
-        return vm_action(target, operation, config.get("agent"))
+        result = vm_action(target, operation, config.get("agent"))
+        if linked and "disk" in linked and operation["phase"] in {"preflight", "check_cutover"}:
+            result["verifiedTargetDisk"] = linked["disk"]
+        return result
     if operation["kind"] == "rehearsal" and operation["phase"] in REHEARSAL_PHASES:
         return rehearsal_action(config, target, operation)
     if operation["kind"] == "cutover" and (
@@ -348,6 +368,11 @@ def check_linked_target(linked, target):
             or str(target.get("vmid")) != str(linked.get("vmId"))
             or not re.fullmatch(r"[1-9][0-9]{2,8}", str(linked.get("vmId")))):
         raise HookFailure("target_binding", "adapter target does not match the linked VM")
+    if "disk" in linked:
+        disk = linked["disk"]
+        if (not isinstance(disk, dict) or not disk.get("slot") or not disk.get("volume")
+                or target.get("slot") != disk["slot"] or target.get("volume") != disk["volume"]):
+            raise HookFailure("target_binding", "adapter disk does not match the linked system disk")
     try:
         local_node = LOCAL_NODE.resolve(strict=True)
     except (OSError, RuntimeError) as failure:

@@ -26,6 +26,9 @@ func (e *Engine) checkLinkedTarget(ctx context.Context, op Operation) error {
 	if len(report.Issues) > 0 {
 		return targetCheckFailure{strings.Join(report.Issues, " ")}
 	}
+	if report.DiskIssue != "" {
+		return targetCheckFailure{report.DiskIssue}
+	}
 	return nil
 }
 
@@ -39,12 +42,19 @@ type proxmoxTargetReport struct {
 	Network      *[]proxmoxNIC   `json:"network,omitempty"`
 	NetworkIssue string          `json:"networkIssue,omitempty"`
 	Disks        *[]proxmoxDisk  `json:"disks,omitempty"`
+	SelectedDisk proxmoxDisk     `json:"selectedDisk,omitzero"`
 	DiskIssue    string          `json:"diskIssue,omitempty"`
 }
 
 type proxmoxDisk struct {
 	Slot   string `json:"slot"`
 	Volume string `json:"volume"`
+}
+
+func (disk proxmoxDisk) belongsTo(vmID int, storage string) bool {
+	match := proxmoxOwnedVolume.FindStringSubmatch(disk.Volume)
+	return proxmoxDiskSlot.MatchString(disk.Slot) && match != nil &&
+		match[1] == strconv.Itoa(vmID) && strings.HasPrefix(disk.Volume, storage+":")
 }
 
 type proxmoxNIC struct {
@@ -71,14 +81,6 @@ func readProxmoxVMConfig(ctx context.Context, client *http.Client, endpoint stri
 		return nil, problem{"configuration de VM absente de la réponse Proxmox"}
 	}
 	return response.Data, nil
-}
-
-func readProxmoxNICs(ctx context.Context, client *http.Client, endpoint string, credentials Credentials, target ProxmoxTarget) ([]proxmoxNIC, error) {
-	config, err := readProxmoxVMConfig(ctx, client, endpoint, credentials, target)
-	if err != nil {
-		return nil, err
-	}
-	return parseProxmoxNICs(config)
 }
 
 func parseProxmoxNICs(config map[string]json.RawMessage) ([]proxmoxNIC, error) {
@@ -119,7 +121,6 @@ func parseProxmoxNICs(config map[string]json.RawMessage) ([]proxmoxNIC, error) {
 
 func proxmoxAdapterDisks(config map[string]json.RawMessage, vmID int, storage string) []proxmoxDisk {
 	disks := make([]proxmoxDisk, 0)
-	owner := strconv.Itoa(vmID)
 	for slot, raw := range config {
 		if !proxmoxDiskSlot.MatchString(slot) {
 			continue
@@ -129,10 +130,10 @@ func proxmoxAdapterDisks(config map[string]json.RawMessage, vmID int, storage st
 			continue
 		}
 		volume, options, _ := strings.Cut(setting, ",")
-		match := proxmoxOwnedVolume.FindStringSubmatch(volume)
-		if match != nil && match[1] == owner && strings.HasPrefix(volume, storage+":") &&
+		disk := proxmoxDisk{Slot: slot, Volume: volume}
+		if disk.belongsTo(vmID, storage) &&
 			!slices.Contains(strings.Split(options, ","), "media=cdrom") {
-			disks = append(disks, proxmoxDisk{Slot: slot, Volume: volume})
+			disks = append(disks, disk)
 		}
 	}
 	slices.SortFunc(disks, func(a, b proxmoxDisk) int { return strings.Compare(a.Slot, b.Slot) })
@@ -153,7 +154,9 @@ func (e *Engine) inspectTarget(ctx context.Context, migration Migration, include
 	target := *migration.ProxmoxTarget
 	report, err := inspectProxmoxTarget(ctx, hypervisorClient, connection.Endpoint, credentials, target, migration.Storage)
 	report.TargetName = migration.Target
-	if err != nil || !includeConfig || report.VM == nil || report.VM.Node != target.Node {
+	report.SelectedDisk = target.Disk
+	hasDisk := target.Disk != (proxmoxDisk{})
+	if err != nil || (!includeConfig && !hasDisk) || report.VM == nil || report.VM.Node != target.Node || (!includeConfig && report.Storage == nil) {
 		return report, err
 	}
 	config, err := readProxmoxVMConfig(ctx, hypervisorClient, connection.Endpoint, credentials, target)
@@ -162,6 +165,12 @@ func (e *Engine) inspectTarget(ctx context.Context, migration Migration, include
 	} else {
 		disks := proxmoxAdapterDisks(config, target.VMID, migration.Storage)
 		report.Disks = &disks
+		if hasDisk && !slices.Contains(disks, target.Disk) {
+			report.DiskIssue = "Le disque système enregistré n’est plus rattaché à son emplacement sur le stockage cible."
+		}
+	}
+	if !includeConfig {
+		return report, nil
 	}
 	interfaces, err := parseProxmoxNICs(config)
 	if config == nil || err != nil {

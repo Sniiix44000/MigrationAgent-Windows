@@ -249,26 +249,44 @@ func (e *Engine) registerProxmoxCreation(mux *http.ServeMux, adminOnly func(http
 		w.Header().Set("Cache-Control", "no-store")
 		respond(w, http.StatusOK, items)
 	}))
-	mux.HandleFunc("GET /v1/connections/{id}/nodes/{node}/vms/{vmid}/network", adminOnly(func(w http.ResponseWriter, r *http.Request) {
-		target := ProxmoxTarget{Node: r.PathValue("node")}
-		var err error
-		target.VMID, err = strconv.Atoi(r.PathValue("vmid"))
-		if err != nil || !proxmoxName.MatchString(target.Node) || target.VMID < 100 || target.VMID > 999999999 {
-			sendError(w, problem{"référence de cible Proxmox invalide"})
-			return
-		}
-		connection, credentials, ok := access(w, r)
-		if !ok {
-			return
-		}
-		interfaces, err := readProxmoxNICs(r.Context(), hypervisorClient, connection.Endpoint, credentials, target)
-		if err != nil {
-			sendError(w, err)
-			return
-		}
-		w.Header().Set("Cache-Control", "no-store")
-		respond(w, http.StatusOK, interfaces)
-	}))
+	previewVMConfig := func(disks bool) http.HandlerFunc {
+		return adminOnly(func(w http.ResponseWriter, r *http.Request) {
+			target := ProxmoxTarget{Node: r.PathValue("node")}
+			var err error
+			target.VMID, err = strconv.Atoi(r.PathValue("vmid"))
+			if err != nil || !proxmoxName.MatchString(target.Node) || target.VMID < 100 || target.VMID > 999999999 {
+				sendError(w, problem{"référence de cible Proxmox invalide"})
+				return
+			}
+			connection, credentials, ok := access(w, r)
+			if !ok {
+				return
+			}
+			storage := r.URL.Query().Get("storage")
+			if disks && !proxmoxStorageID.MatchString(storage) {
+				sendError(w, problem{"référence de stockage Proxmox invalide"})
+				return
+			}
+			config, err := readProxmoxVMConfig(r.Context(), hypervisorClient, connection.Endpoint, credentials, target)
+			if err != nil {
+				sendError(w, err)
+				return
+			}
+			w.Header().Set("Cache-Control", "no-store")
+			if disks {
+				respond(w, http.StatusOK, proxmoxAdapterDisks(config, target.VMID, storage))
+				return
+			}
+			interfaces, err := parseProxmoxNICs(config)
+			if err != nil {
+				sendError(w, err)
+				return
+			}
+			respond(w, http.StatusOK, interfaces)
+		})
+	}
+	mux.HandleFunc("GET /v1/connections/{id}/nodes/{node}/vms/{vmid}/network", previewVMConfig(false))
+	mux.HandleFunc("GET /v1/connections/{id}/nodes/{node}/vms/{vmid}/disks", previewVMConfig(true))
 	mux.HandleFunc("GET /v1/connections/{id}/nodes/{node}/bridges", adminOnly(func(w http.ResponseWriter, r *http.Request) {
 		connection, credentials, ok := access(w, r)
 		if !ok {

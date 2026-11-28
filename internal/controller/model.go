@@ -30,11 +30,12 @@ type Migration struct {
 	ActiveJob          string            `json:"activeJob,omitempty"`
 }
 
-// ProxmoxTarget identifies a VM across the nodes of one connection.
+// ProxmoxTarget identifies a VM across the nodes of one connection and optionally its system disk.
 type ProxmoxTarget struct {
-	ConnectionID string `json:"connectionId"`
-	Node         string `json:"node"`
-	VMID         int    `json:"vmId"`
+	ConnectionID string      `json:"connectionId"`
+	Node         string      `json:"node"`
+	VMID         int         `json:"vmId"`
+	Disk         proxmoxDisk `json:"disk,omitzero"`
 }
 
 func (target ProxmoxTarget) sameVM(other ProxmoxTarget) bool {
