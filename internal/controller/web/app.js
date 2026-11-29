@@ -749,6 +749,30 @@ let creationNodes;
 let creationOptions;
 let creationStatusLookup;
 const pendingCreations = new Map();
+const pendingCreationsStorageKey = 'migrationcontroller.pendingProxmoxCreations.v1';
+function persistPendingCreations() {
+  try {
+    localStorage.setItem(pendingCreationsStorageKey, JSON.stringify([...pendingCreations]));
+  } catch {
+    // Storage can be unavailable in private browsing or when the quota is full.
+  }
+}
+function restorePendingCreations() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(pendingCreationsStorageKey) || '[]');
+    if (!Array.isArray(saved)) return;
+    for (const entry of saved) {
+      if (!Array.isArray(entry) || entry.length !== 2) continue;
+      const [connectionId, creation] = entry;
+      if (typeof connectionId !== 'string' || !creation || typeof creation.task !== 'string' || !creation.vm ||
+          typeof creation.vm.node !== 'string' || !Number.isInteger(creation.vm.id)) continue;
+      pendingCreations.set(connectionId, creation);
+    }
+  } catch {
+    // Ignore stale or unavailable browser storage.
+  }
+}
+restorePendingCreations();
 const targetStorage = $('migration-target-storage');
 const storageRefresh = $('migration-storage-refresh');
 const storageStatus = $('migration-storage-status');
@@ -1119,6 +1143,7 @@ createVMForm.addEventListener('submit', async event => {
   try {
     const { task } = await post(base + '/vms', vm);
     pendingCreations.set(id, { vm, task });
+    persistPendingCreations();
     updateCreateTarget();
   } catch (failure) {
     createVMStatus.textContent = failure.message + ' Vérifiez le VMID sur Proxmox avant de renvoyer la demande.';
@@ -1150,6 +1175,7 @@ async function checkCreation() {
       if (status === 'stopped') {
         if (!result) throw new Error('Le résultat de la tâche Proxmox est indisponible.');
         pendingCreations.delete(id);
+        persistPendingCreations();
         updateCreateTarget();
         if (result !== 'OK') {
           createVMStatus.textContent = 'La tâche Proxmox a échoué. Consultez son journal. ' + task;
