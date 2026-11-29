@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"migrationagent-windows/internal/blockreader"
@@ -24,6 +25,7 @@ func runCopy(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	output := flags.String("output", "", "new output file")
 	base := flags.String("base", "", "base RAW image")
 	var volume, current, delta *string
+	var candidateOffsets *string
 	var completeNTFSTail *bool
 	switch command {
 	case "capture":
@@ -33,6 +35,9 @@ func runCopy(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		current = flags.String("current", "", "current RAW image")
 	case "apply":
 		delta = flags.String("delta", "", "delta file")
+	case "compare-cbt":
+		current = flags.String("current", "", "current RAW image")
+		candidateOffsets = flags.String("offsets", "", "comma-separated candidate block offsets")
 	}
 	if err := flags.Parse(args[1:]); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -40,11 +45,41 @@ func runCopy(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		}
 		return 2
 	}
-	if flags.NArg() != 0 || *output == "" || (volume != nil && *volume == "") ||
+	if flags.NArg() != 0 || (candidateOffsets == nil && *output == "") || (volume != nil && *volume == "") ||
 		(completeNTFSTail != nil && *completeNTFSTail && *base == "") ||
-		(current != nil && (*current == "" || *base == "")) || (delta != nil && (*delta == "" || *base == "")) {
+		(current != nil && (*current == "" || *base == "")) || (delta != nil && (*delta == "" || *base == "")) ||
+		(candidateOffsets != nil && (*current == "" || *base == "")) {
 		flags.Usage()
 		return 2
+	}
+	if candidateOffsets != nil {
+		offsets, err := parseCandidateOffsets(*candidateOffsets)
+		if err != nil {
+			fmt.Fprintln(stderr, "migrationagent:", err)
+			return 2
+		}
+		original, err := openImage(*base)
+		if err != nil {
+			fmt.Fprintln(stderr, "migrationagent:", err)
+			return 1
+		}
+		defer original.Close()
+		revised, err := openImage(*current)
+		if err != nil {
+			fmt.Fprintln(stderr, "migrationagent:", err)
+			return 1
+		}
+		defer revised.Close()
+		stats, err := replication.CompareChangedBlocks(ctx, original, revised, offsets)
+		if err != nil {
+			fmt.Fprintln(stderr, "migrationagent:", err)
+			return 1
+		}
+		if err := json.NewEncoder(stdout).Encode(stats); err != nil {
+			fmt.Fprintln(stderr, "migrationagent:", err)
+			return 1
+		}
+		return 0
 	}
 
 	var volumePath string
@@ -124,6 +159,22 @@ func runCopy(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	return 0
+}
+
+func parseCandidateOffsets(value string) ([]int64, error) {
+	if value == "" {
+		return nil, nil
+	}
+	parts := strings.Split(value, ",")
+	offsets := make([]int64, 0, len(parts))
+	for _, part := range parts {
+		offset, err := strconv.ParseInt(part, 10, 64)
+		if err != nil {
+			return nil, fmt.Errorf("invalid candidate offset %q", part)
+		}
+		offsets = append(offsets, offset)
+	}
+	return offsets, nil
 }
 
 func withSnapshot(ctx context.Context, provider vss.Provider, volume string, process func(blockreader.Reader) error) (err error) {

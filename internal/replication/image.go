@@ -35,6 +35,68 @@ type DeltaStats struct {
 	ScanMilliseconds int64 `json:"scanMilliseconds"`
 }
 
+type CBTStats struct {
+	Size             int64 `json:"size"`
+	CandidateBlocks  int64 `json:"candidateBlocks"`
+	ActualBlocks     int64 `json:"actualBlocks"`
+	MatchedBlocks    int64 `json:"matchedBlocks"`
+	MissedBlocks     int64 `json:"missedBlocks"`
+	FalsePositive    int64 `json:"falsePositiveBlocks"`
+	BaseBytesRead    int64 `json:"baseBytesRead"`
+	CurrentBytesRead int64 `json:"currentBytesRead"`
+	Matched          bool  `json:"matched"`
+}
+
+// CompareChangedBlocks checks whether candidate block offsets cover every
+// changed block in a complete image scan. Candidate offsets must be sorted,
+// unique, aligned to the replication block size, and within the image.
+func CompareChangedBlocks(ctx context.Context, base, current Image, candidates []int64) (CBTStats, error) {
+	size := base.Size()
+	if size <= 0 || size != current.Size() {
+		return CBTStats{}, errors.New("base and current images must have the same positive size")
+	}
+	stats := CBTStats{Size: size, CandidateBlocks: int64(len(candidates))}
+	for i, offset := range candidates {
+		if offset < 0 || offset >= size || offset%blockSize != 0 ||
+			(i > 0 && offset <= candidates[i-1]) {
+			return CBTStats{}, fmt.Errorf("invalid or unordered candidate block offset %d", offset)
+		}
+	}
+
+	candidateIndex := 0
+	currentData := make([]byte, blockSize)
+	err := scan(ctx, base, func(offset int64, original []byte) error {
+		revised := currentData[:len(original)]
+		if err := readBlock(current, revised, offset); err != nil {
+			return err
+		}
+		stats.BaseBytesRead += int64(len(original))
+		stats.CurrentBytesRead += int64(len(revised))
+		candidate := candidateIndex < len(candidates) && candidates[candidateIndex] == offset
+		if candidate {
+			candidateIndex++
+		}
+		if bytes.Equal(original, revised) {
+			if candidate {
+				stats.FalsePositive++
+			}
+			return nil
+		}
+		stats.ActualBlocks++
+		if candidate {
+			stats.MatchedBlocks++
+		} else {
+			stats.MissedBlocks++
+		}
+		return nil
+	})
+	if err != nil {
+		return CBTStats{}, err
+	}
+	stats.Matched = stats.MissedBlocks == 0
+	return stats, nil
+}
+
 type deltaHeader struct {
 	Magic [8]byte
 	Size  int64

@@ -56,7 +56,7 @@ go build -o .\bin\migrationagent.exe .\cmd\migrationagent
 .\scripts\measure-cbt-baseline.ps1 -Agent .\bin\migrationagent.exe -LabDrive X -OutputDirectory C:\lab\cbt
 ```
 
-Le scénario capture deux images RAW via VSS. Entre les captures, il réécrit le même fichier témoin de 4 Mio avec des zéros et synchronise l’écriture. Il calcule le delta par balayage complet, reconstruit la seconde image et compare les SHA-256. Chaque essai conserve les images, le delta et, après validation, un `report.json` avec les compteurs de balayage.
+Le scénario capture deux images RAW via VSS. Entre les captures, il réécrit le même fichier témoin de 4 Mio avec des zéros et synchronise l’écriture. Il calcule le delta par balayage complet, reconstruit la seconde image et compare les SHA-256. Il soumet aussi à `compare-cbt` les blocs trouvés en comparant intégralement les deux RAW. Ce passage valide le contrôle et le rapport, sans simuler l’acquisition d’offsets depuis un journal de changements. Chaque essai conserve les images, le delta et, après validation, un `report.json` avec les compteurs de balayage et de comparaison.
 
 `scanMilliseconds` mesure le balayage à partir des deux images RAW, avec le calcul des empreintes, la comparaison, la compression et l’écriture des blocs modifiés. Les captures VSS et la reconstruction sont réalisées séparément. Les deux RAW servent de référence pour vérifier la couverture d’un futur suivi des écritures, notamment les plages remises à zéro.
 

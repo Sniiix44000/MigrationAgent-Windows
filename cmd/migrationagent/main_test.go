@@ -44,6 +44,7 @@ func TestRunErrors(t *testing.T) {
 		{[]string{"inventory"}, 1, "access denied"},
 		{[]string{"gpt-info"}, 2, "Usage of gpt-info"},
 		{[]string{"gpt-info", "-disk", "reference.raw", "-target", "/dev/target"}, 2, "Usage of gpt-info"},
+		{[]string{"compare-cbt", "-offsets", "1"}, 2, "Usage of compare-cbt"},
 	} {
 		var stdout, stderr bytes.Buffer
 		code := run(t.Context(), tc.args, &stdout, &stderr, provider)

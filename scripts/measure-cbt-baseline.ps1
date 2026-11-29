@@ -72,13 +72,41 @@ try {
     $zeroHash = (Get-FileHash -LiteralPath $fixture).Hash
     if ($dataHash -eq $zeroHash) { throw 'The fixture did not change.' }
     $second = Invoke-Agent @('capture', '-volume', $LabDrive, '-output', $current)
+
+    $expected = Invoke-Agent @('delta', '-base', $base, '-current', $current, '-output', $delta)
+    $candidateOffsets = [System.Collections.Generic.List[long]]::new()
+    $imageStream = [System.IO.File]::OpenRead($base)
+    $currentHandle = [System.IO.File]::OpenRead($current)
+    try {
+        $baseBuffer = [byte[]]::new(1MB)
+        $currentBuffer = [byte[]]::new(1MB)
+        $offset = [long]0
+        while ($offset -lt $imageStream.Length) {
+            $length = [int][Math]::Min(1MB, $imageStream.Length - $offset)
+            $baseRead = $imageStream.Read($baseBuffer, 0, $length)
+            $currentHandle.Position = $offset
+            $currentRead = $currentHandle.Read($currentBuffer, 0, $length)
+            if ($baseRead -ne $length -or $currentRead -ne $length) { throw 'Unable to read both full images.' }
+            $different = $false
+            for ($index = 0; $index -lt $length; $index++) {
+                if ($baseBuffer[$index] -ne $currentBuffer[$index]) { $different = $true; break }
+            }
+            if ($different) { $candidateOffsets.Add($offset) }
+            $offset += $length
+        }
+    } finally {
+        $imageStream.Dispose()
+        $currentHandle.Dispose()
+    }
+
+    $cbtComparison = Invoke-Agent @('compare-cbt', '-base', $base, '-current', $current, '-offsets', ($candidateOffsets -join ','))
 } finally {
     if ($ownsFixture) { Remove-Item -LiteralPath $fixture }
 }
 
-$stats = Invoke-Agent @('delta', '-base', $base, '-current', $current, '-output', $delta)
+$stats = $expected
 if ($stats.changedBlocks -le 0 -or $stats.size -ne $first.size -or $stats.size -ne $second.size -or
-    $stats.baseBytesRead -ne $stats.size -or $stats.currentBytesRead -ne $stats.size) {
+    $stats.baseBytesRead -ne $stats.size -or $stats.currentBytesRead -ne $stats.size -or !$cbtComparison.matched) {
     throw 'The delta did not report the expected full scan metrics.'
 }
 
@@ -95,6 +123,7 @@ $report = [ordered]@{
     fixtureAfterSha256 = $zeroHash
     currentSha256 = $expected
     delta = $stats
+    cbtComparison = $cbtComparison
 } | ConvertTo-Json -Depth 4
 $report | Set-Content -LiteralPath (Join-Path $runDirectory 'report.json') -Encoding UTF8
 $report

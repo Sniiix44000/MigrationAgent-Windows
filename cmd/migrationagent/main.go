@@ -59,6 +59,8 @@ func commandFailure(step string) (string, string) {
 		return "DISK_VERIFY_FAILED", "Vérifier le disque, la géométrie GPT et la partition sélectionnée."
 	case "delta", "gpt-delta":
 		return "DELTA_FAILED", "Vérifier la capture et l’image de référence du delta."
+	case "compare-cbt":
+		return "CBT_COMPARE_FAILED", "Vérifier les captures et les plages candidates du suivi des écritures."
 	case "apply", "gpt-apply", "gpt-apply-direct":
 		return "DISK_APPLY_FAILED", "Vérifier le disque cible, le delta et son empreinte."
 	default:
@@ -69,7 +71,7 @@ func commandFailure(step string) (string, string) {
 func commandName(args []string) string {
 	if len(args) != 0 {
 		switch args[0] {
-		case "inventory", "serve", "snapshot-info", "capture", "capture-system", "delta", "apply", "send", "receive",
+		case "inventory", "serve", "snapshot-info", "capture", "capture-system", "delta", "apply", "compare-cbt", "send", "receive",
 			"gpt-info", "gpt-extract", "gpt-partition-hash", "gpt-assemble", "gpt-delta", "gpt-apply",
 			"gpt-apply-direct", "service", "install-service", "remove-service", "upgrade-service":
 			return args[0]
@@ -98,7 +100,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, provider 
 			return runService(ctx, args, stderr, provider)
 		case "snapshot-info":
 			return runSnapshotInfo(ctx, args[1:], stdout, stderr)
-		case "capture", "delta", "apply":
+		case "capture", "delta", "apply", "compare-cbt":
 			return runCopy(ctx, args, stdout, stderr)
 		case "capture-system":
 			return runCaptureSystem(ctx, args[1:], stdout, stderr)
@@ -112,7 +114,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, provider 
 		return serve(ctx, stderr, provider)
 	}
 	if len(args) != 1 || args[0] != "inventory" {
-		fmt.Fprintln(stderr, "Usage: migrationagent <inventory|serve|snapshot-info|capture|capture-system|delta|apply|send|receive|gpt-info|gpt-extract|gpt-partition-hash|gpt-assemble|gpt-delta|gpt-apply|gpt-apply-direct>")
+		fmt.Fprintln(stderr, "Usage: migrationagent <inventory|serve|snapshot-info|capture|capture-system|delta|apply|compare-cbt|send|receive|gpt-info|gpt-extract|gpt-partition-hash|gpt-assemble|gpt-delta|gpt-apply|gpt-apply-direct>")
 		return 2
 	}
 

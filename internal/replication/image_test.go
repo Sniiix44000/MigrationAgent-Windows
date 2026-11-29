@@ -76,6 +76,44 @@ func TestDeltaReconstructsImage(t *testing.T) {
 	})
 }
 
+func TestCompareChangedBlocks(t *testing.T) {
+	base := bytes.Repeat([]byte{0x55}, 2*blockSize+7)
+	current := bytes.Clone(base)
+	clear(current[blockSize : 2*blockSize])
+	current[len(current)-1] = 1
+
+	stats, err := CompareChangedBlocks(t.Context(), bytes.NewReader(base), bytes.NewReader(current), []int64{blockSize})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats.Matched || stats.CandidateBlocks != 1 || stats.ActualBlocks != 2 ||
+		stats.MatchedBlocks != 1 || stats.MissedBlocks != 1 || stats.FalsePositive != 0 {
+		t.Fatalf("unexpected incomplete CBT comparison: %+v", stats)
+	}
+	if stats.BaseBytesRead != int64(len(base)) || stats.CurrentBytesRead != int64(len(current)) {
+		t.Fatalf("unexpected comparison read counts: %+v", stats)
+	}
+
+	stats, err = CompareChangedBlocks(t.Context(), bytes.NewReader(base), bytes.NewReader(current), []int64{blockSize, 2 * blockSize})
+	if err != nil || !stats.Matched || stats.MissedBlocks != 0 {
+		t.Fatalf("complete CBT comparison: %+v, %v", stats, err)
+	}
+
+	stats, err = CompareChangedBlocks(t.Context(), bytes.NewReader(base), bytes.NewReader(current), []int64{0, blockSize, 2 * blockSize})
+	if err != nil || stats.FalsePositive != 1 {
+		t.Fatalf("false-positive CBT comparison: %+v, %v", stats, err)
+	}
+}
+
+func TestCompareChangedBlocksRejectsInvalidCandidates(t *testing.T) {
+	image := bytes.NewReader(make([]byte, 2*blockSize))
+	for _, candidates := range [][]int64{{1}, {blockSize, 0}, {0, 0}, {2 * blockSize}} {
+		if _, err := CompareChangedBlocks(t.Context(), image, image, candidates); err == nil {
+			t.Fatalf("accepted invalid candidates %v", candidates)
+		}
+	}
+}
+
 func TestApplyLegacyDelta(t *testing.T) {
 	base, current := []byte("old"), []byte("new")
 	var patch, result bytes.Buffer
