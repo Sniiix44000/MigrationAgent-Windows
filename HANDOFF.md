@@ -12,6 +12,14 @@ Un test HTTPS automatisé confirme qu’un même client, avec la seule racine pr
 
 ## Reprendre ici
 
+### Suivi des blocs modifiés (CBT)
+
+**État au 29 novembre 2026.** Le moteur de delta rapporte les octets lus dans la référence et le cliché courant, ainsi que la durée du balayage. Cette durée comprend la lecture, le calcul des empreintes, la comparaison, la compression et l’écriture des blocs modifiés. Le test de reconstruction vérifie également les compteurs sur une image avec un dernier bloc partiel. Le suivi des écritures Windows reste à prototyper.
+
+**Prochaine étape.** Relever ces mesures sur un volume NTFS de laboratoire avec deux clichés VSS. Comparer ensuite les plages signalées par un prototype de suivi avec les différences du balayage complet, y compris les blocs remis à zéro. Conserver le balayage complet si l’historique des écritures est incomplet ou si la géométrie change. Le calcul du SHA-256 de l’image finale reste à prendre en compte avant de supprimer des lectures.
+
+À chaque commit, consigner ici l’état du travail, les validations et la reprise, puis pousser le commit vers GitHub et vérifier sa présence sur la branche distante.
+
 **Disque système enregistré dans la console.** Le formulaire permet de choisir un disque existant sur le stockage de la VM et de conserver cette association quand le libellé de cible change. En précopie et en bascule, le contrôleur vérifie l’emplacement Proxmox et demande la confirmation de l’adaptateur. Le précontrôle de l’adaptateur ouvre le périphérique en lecture seule pour vérifier les deux GPT et la partition configurée. Les suites Go et Python passent. Edge à 390 et 1320 px avec API simulée a vérifié le choix du disque, le changement de stockage et la requête de création. Sur le cluster de laboratoire, déployer le contrôleur, l’adaptateur et le binaire Linux de la même révision, puis qualifier le précontrôle sur un disque préparé, un disque vierge et un disque déplacé.
 
 **Association à l’adaptateur Proxmox.** Le hook disque vérifie la connexion configurée, le VMID et le nœud local avant d’accéder à une cible liée. Le contrôle Web donne l’identifiant à reporter dans la configuration. Les tests Python couvrent les écarts et le cas concordant. Renseigner `connectionId` pour les cibles liées avant la mise à jour du hook, puis vérifier au laboratoire le précontrôle concordant et le refus `TARGET_BINDING` sur une entrée de test. [Configuration de l’adaptateur](docs/controller-web.md)

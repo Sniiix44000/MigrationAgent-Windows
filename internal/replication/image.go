@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"time"
 )
 
 const blockSize = 1 << 20
@@ -25,10 +26,13 @@ type Image interface {
 }
 
 type DeltaStats struct {
-	StoredBytes   int64 `json:"storedBytes"`
-	Size          int64 `json:"size"`
-	ChangedBlocks int64 `json:"changedBlocks"`
-	ChangedBytes  int64 `json:"changedBytes"`
+	StoredBytes      int64 `json:"storedBytes"`
+	Size             int64 `json:"size"`
+	ChangedBlocks    int64 `json:"changedBlocks"`
+	ChangedBytes     int64 `json:"changedBytes"`
+	BaseBytesRead    int64 `json:"baseBytesRead"`
+	CurrentBytesRead int64 `json:"currentBytesRead"`
+	ScanMilliseconds int64 `json:"scanMilliseconds"`
 }
 
 type deltaHeader struct {
@@ -66,11 +70,14 @@ func Delta(ctx context.Context, dst io.WriteSeeker, base, current Image) (DeltaS
 	}
 	baseHash, finalHash := sha256.New(), sha256.New()
 	currentData := make([]byte, blockSize)
+	scanStarted := time.Now()
 	err = scan(ctx, base, func(offset int64, original []byte) error {
 		revised := currentData[:len(original)]
 		if err := readBlock(current, revised, offset); err != nil {
 			return err
 		}
+		stats.BaseBytesRead += int64(len(original))
+		stats.CurrentBytesRead += int64(len(revised))
 		baseHash.Write(original)
 		finalHash.Write(revised)
 		if bytes.Equal(original, revised) {
@@ -106,6 +113,7 @@ func Delta(ctx context.Context, dst io.WriteSeeker, base, current Image) (DeltaS
 	if err != nil {
 		return DeltaStats{}, err
 	}
+	stats.ScanMilliseconds = time.Since(scanStarted).Milliseconds()
 
 	copy(header.Base[:], baseHash.Sum(nil))
 	copy(header.Final[:], finalHash.Sum(nil))

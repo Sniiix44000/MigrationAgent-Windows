@@ -10,6 +10,8 @@ Le contrôleur Web suit l’inventaire, la précopie, la répétition et la basc
 
 Les commandes delta et gpt-delta produisent des fichiers MAWDLT02. Chaque bloc modifié est stocké en gzip si cela réduit sa taille, ou en brut dans le cas contraire. Le champ storedBytes donne la taille du fichier. Les commandes apply et gpt-apply lisent également les anciens fichiers MAWDLT01.
 
+Le rapport de création du delta indique les octets lus dans la référence (`baseBytesRead`) et dans l’image ou le cliché courant (`currentBytesRead`). `scanMilliseconds` mesure le balayage complet, avec la lecture, le calcul des empreintes, la comparaison, la compression et l’écriture des blocs modifiés. Ces mesures servent de référence pour évaluer un futur suivi des écritures.
+
 Sous Linux, `gpt-apply-direct` applique les deux formats de delta sur un volume
 logique LVM classique ou LVM-thin qui contient déjà une copie du disque GPT.
 Arrêtez la VM cible et gardez l'image RAW de référence et le delta stables

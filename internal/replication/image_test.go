@@ -28,6 +28,9 @@ func TestDeltaReconstructsImage(t *testing.T) {
 	if stats.ChangedBlocks != 2 || stats.ChangedBytes != blockSize+4096 || stats.Size != int64(len(base)) {
 		t.Fatalf("unexpected delta stats: %+v", stats)
 	}
+	if stats.BaseBytesRead != int64(len(base)) || stats.CurrentBytesRead != int64(len(current)) {
+		t.Fatalf("unexpected scan byte counts: %+v", stats)
+	}
 	patch, err := os.ReadFile(delta.Name())
 	if err != nil {
 		t.Fatal(err)
