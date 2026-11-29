@@ -16,7 +16,9 @@ Un test HTTPS automatisé confirme qu’un même client, avec la seule racine pr
 
 **État au 29 novembre 2026.** Le moteur de delta rapporte les octets lus dans la référence et le cliché courant, ainsi que la durée du balayage. Cette durée comprend la lecture, le calcul des empreintes, la comparaison, la compression et l’écriture des blocs modifiés. Le test de reconstruction vérifie également les compteurs sur une image avec un dernier bloc partiel. Le suivi des écritures Windows reste à prototyper.
 
-**Prochaine étape.** Relever ces mesures sur un volume NTFS de laboratoire avec deux clichés VSS. Comparer ensuite les plages signalées par un prototype de suivi avec les différences du balayage complet, y compris les blocs remis à zéro. Conserver le balayage complet si l’historique des écritures est incomplet ou si la géométrie change. Le calcul du SHA-256 de l’image finale reste à prendre en compte avant de supprimer des lectures.
+**Mesure de référence.** Le script `scripts/measure-cbt-baseline.ps1` capture deux images NTFS via VSS, avec une remise à zéro du fichier témoin entre les captures. Il vérifie les compteurs du balayage et le SHA-256 de l’image reconstruite. La syntaxe PowerShell et le diff Git ont été vérifiés. L’essai VSS reste à exécuter avec une session Windows élevée et un volume dédié. [Procédure de mesure](docs/system-disk.md#mesurer-le-balayage-de-référence-du-cbt)
+
+**Prochaine étape.** Exécuter cette mesure sur un petit volume NTFS dédié et relever le rapport. Comparer ensuite les plages signalées par un prototype de suivi avec les différences du balayage complet, y compris les blocs remis à zéro. Conserver le balayage complet si l’historique des écritures est incomplet ou si la géométrie change. Le calcul du SHA-256 de l’image finale reste à prendre en compte avant de supprimer des lectures.
 
 À chaque commit, consigner ici l’état du travail, les validations et la reprise, puis pousser le commit vers GitHub et vérifier sa présence sur la branche distante.
 
@@ -53,6 +55,8 @@ La nouvelle procédure a été rejouée sur la VM 106. L’installateur a renvoy
 
 
 **Parcours Web Proxmox.** La console filtre l’inventaire, actualise les VM et les stockages, et retrouve une tâche acceptée après fermeture du suivi dans le même onglet. Edge à 390 et 1320 px avec API simulée a confirmé la reprise avec un seul ordre de création et le retrait des sélections devenues indisponibles. Qualifier le parcours avec un jeton restreint sur le cluster de laboratoire. [Lire l’inventaire des hyperviseurs](docs/controller-web.md#lire-linventaire-des-hyperviseurs)
+
+**Reprise de la création Proxmox après rechargement.** Le navigateur conserve localement l’identifiant de tâche et les paramètres non sensibles de la VM afin que l’opérateur puisse retrouver la tâche acceptée sans renvoyer une création. Les identifiants d’accès ne sont pas enregistrés. À qualifier dans Edge avec API simulée, y compris après une tâche réussie, un échec et l’effacement du stockage du navigateur.
 
 **Console opérateur.** Edge à 390 et 1320 px avec API simulée a validé le journal filtré par migration et type, le tri des migrations, l’actualisation des connexions et de leur inventaire, la sélection de la source au déploiement et la conservation de l’heure saisie pendant l’actualisation d’une étape. Qualifier ces parcours sur le contrôleur de laboratoire. [Utiliser le contrôleur Web](docs/controller-web.md)
 

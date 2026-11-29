@@ -47,6 +47,19 @@ Pour un candidat LVM, `gpt-apply-direct -expected-sha256 <empreinte>` exige que 
 
 Pour rejouer un delta depuis une référence donnée, ajouter `-expected-target-sha256 <empreinte-de-départ>`. Le contrôle mesure l’empreinte de la partition cible pendant la lecture préalable. Une empreinte différente renvoie le code 3 avant toute écriture.
 
+## Mesurer le balayage de référence du CBT
+
+Depuis PowerShell élevé, réserver un petit volume de données NTFS au laboratoire, par exemple un VHD monté sous `X:`. Choisir un répertoire de sortie existant sur un autre disque local et prévoir environ quatre fois la taille de la partition. Compiler l’agent à partir de la révision qui expose les compteurs de lecture.
+
+```powershell
+go build -o .\bin\migrationagent.exe .\cmd\migrationagent
+.\scripts\measure-cbt-baseline.ps1 -Agent .\bin\migrationagent.exe -LabDrive X -OutputDirectory C:\lab\cbt
+```
+
+Le scénario capture deux images RAW via VSS. Entre les captures, il réécrit le même fichier témoin de 4 Mio avec des zéros et synchronise l’écriture. Il calcule le delta par balayage complet, reconstruit la seconde image et compare les SHA-256. Chaque essai conserve les images, le delta et, après validation, un `report.json` avec les compteurs de balayage.
+
+`scanMilliseconds` mesure le balayage à partir des deux images RAW, avec le calcul des empreintes, la comparaison, la compression et l’écriture des blocs modifiés. Les captures VSS et la reconstruction sont réalisées séparément. Les deux RAW servent de référence pour vérifier la couverture d’un futur suivi des écritures, notamment les plages remises à zéro.
+
 ## Vérifier le démarrage sous Proxmox
 
 1. Créer une VM de **laboratoire** à l’arrêt, sans interface réseau, avec un firmware OVMF et un disque de variables EFI.
