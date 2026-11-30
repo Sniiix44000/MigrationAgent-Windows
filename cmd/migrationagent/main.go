@@ -71,7 +71,7 @@ func commandFailure(step string) (string, string) {
 func commandName(args []string) string {
 	if len(args) != 0 {
 		switch args[0] {
-		case "inventory", "serve", "snapshot-info", "capture", "capture-system", "delta", "apply", "compare-cbt", "send", "receive",
+	case "inventory", "serve", "snapshot-info", "capture", "capture-system", "delta", "apply", "compare-cbt", "usn-checkpoint", "send", "receive",
 			"gpt-info", "gpt-extract", "gpt-partition-hash", "gpt-assemble", "gpt-delta", "gpt-apply",
 			"gpt-apply-direct", "service", "install-service", "remove-service", "upgrade-service":
 			return args[0]
@@ -100,7 +100,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, provider 
 			return runService(ctx, args, stderr, provider)
 		case "snapshot-info":
 			return runSnapshotInfo(ctx, args[1:], stdout, stderr)
-		case "capture", "delta", "apply", "compare-cbt":
+		case "capture", "delta", "apply", "compare-cbt", "usn-checkpoint":
 			return runCopy(ctx, args, stdout, stderr)
 		case "capture-system":
 			return runCaptureSystem(ctx, args[1:], stdout, stderr)
@@ -114,7 +114,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, provider 
 		return serve(ctx, stderr, provider)
 	}
 	if len(args) != 1 || args[0] != "inventory" {
-		fmt.Fprintln(stderr, "Usage: migrationagent <inventory|serve|snapshot-info|capture|capture-system|delta|apply|compare-cbt|send|receive|gpt-info|gpt-extract|gpt-partition-hash|gpt-assemble|gpt-delta|gpt-apply|gpt-apply-direct>")
+		fmt.Fprintln(stderr, "Usage: migrationagent <inventory|serve|snapshot-info|capture|capture-system|delta|apply|compare-cbt|usn-checkpoint|send|receive|gpt-info|gpt-extract|gpt-partition-hash|gpt-assemble|gpt-delta|gpt-apply|gpt-apply-direct>")
 		return 2
 	}
 

@@ -31,7 +31,7 @@ let windowsProfiles = { profiles: [], defaultProfileId: '' };
 const allowed = role => model.role === 'admin' || model.role === role;
 const needsWindowsCredentials = (job, phase) => job.kind === 'deploy' && !model.simulation &&
   (!model.enrollment || phase.key !== 'verify_enrollment') && !job.windowsProfileId;
-const date = value => new Intl.DateTimeFormat('fr-FR', { dateStyle: 'short', timeStyle: 'medium' }).format(new Date(value));
+const date = value => new Intl.DateTimeFormat('fr-FR', { dateStyle: 'short', timeStyle: 'medium', timeZone: 'Europe/Paris' }).format(new Date(value));
 const duration = seconds => {
   const n = Math.max(0, Math.floor(seconds));
   return [Math.floor(n / 3600), Math.floor(n / 60) % 60, n % 60].map(x => String(x).padStart(2, '0')).join(':');

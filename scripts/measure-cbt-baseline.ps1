@@ -54,6 +54,7 @@ $base = Join-Path $runDirectory 'base.raw'
 $current = Join-Path $runDirectory 'current.raw'
 $delta = Join-Path $runDirectory 'current.delta'
 $restored = Join-Path $runDirectory 'restored.raw'
+$usnCheckpoint = Join-Path $runDirectory 'usn-checkpoint.json'
 $fixture = Join-Path "${LabDrive}:\" "$runId.bin"
 
 $data = [byte[]]::new(4MB)
@@ -66,12 +67,14 @@ try {
     Write-Fixture $data
     $dataHash = (Get-FileHash -LiteralPath $fixture).Hash
     $first = Invoke-Agent @('capture', '-volume', $LabDrive, '-output', $base)
+    $usnBaseline = Invoke-Agent @('usn-checkpoint', '-volume', $LabDrive, '-checkpoint', $usnCheckpoint)
 
     [Array]::Clear($data, 0, $data.Length)
     Write-Fixture $data
     $zeroHash = (Get-FileHash -LiteralPath $fixture).Hash
     if ($dataHash -eq $zeroHash) { throw 'The fixture did not change.' }
     $second = Invoke-Agent @('capture', '-volume', $LabDrive, '-output', $current)
+    $usnChanges = Invoke-Agent @('usn-checkpoint', '-volume', $LabDrive, '-checkpoint', $usnCheckpoint)
 
     $expected = Invoke-Agent @('delta', '-base', $base, '-current', $current, '-output', $delta)
     $candidateOffsets = [System.Collections.Generic.List[long]]::new()
@@ -124,6 +127,8 @@ $report = [ordered]@{
     currentSha256 = $expected
     delta = $stats
     cbtComparison = $cbtComparison
+    usnBaseline = $usnBaseline
+    usnChanges = $usnChanges
 } | ConvertTo-Json -Depth 4
 $report | Set-Content -LiteralPath (Join-Path $runDirectory 'report.json') -Encoding UTF8
 $report

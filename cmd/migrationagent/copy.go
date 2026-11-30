@@ -38,19 +38,34 @@ func runCopy(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	case "compare-cbt":
 		current = flags.String("current", "", "current RAW image")
 		candidateOffsets = flags.String("offsets", "", "comma-separated candidate block offsets")
+	case "usn-checkpoint":
+		volume = flags.String("volume", "", "NTFS drive letter")
 	}
+	var checkpointPath *string
+	if command == "usn-checkpoint" { checkpointPath = flags.String("checkpoint", "", "checkpoint JSON path") }
 	if err := flags.Parse(args[1:]); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
 		}
 		return 2
 	}
-	if flags.NArg() != 0 || (candidateOffsets == nil && *output == "") || (volume != nil && *volume == "") ||
+	if flags.NArg() != 0 || (candidateOffsets == nil && checkpointPath == nil && *output == "") || (volume != nil && *volume == "") ||
+		(checkpointPath != nil && (*checkpointPath == "" || *volume == "")) ||
 		(completeNTFSTail != nil && *completeNTFSTail && *base == "") ||
 		(current != nil && (*current == "" || *base == "")) || (delta != nil && (*delta == "" || *base == "")) ||
 		(candidateOffsets != nil && (*current == "" || *base == "")) {
 		flags.Usage()
 		return 2
+	}
+	if checkpointPath != nil {
+		var previous *replication.USNCheckpoint
+		loaded, err := replication.LoadUSNCheckpoint(*checkpointPath)
+		if err == nil { previous = &loaded } else if !errors.Is(err, os.ErrNotExist) { fmt.Fprintln(stderr, "migrationagent:", err); return 2 }
+		report, err := replication.ReadNTFSJournal(ctx, *volume, previous, 0)
+		if err != nil { fmt.Fprintln(stderr, "migrationagent:", err); return 1 }
+		if err = replication.SaveUSNCheckpoint(*checkpointPath, report.Checkpoint); err != nil { fmt.Fprintln(stderr, "migrationagent:", err); return 1 }
+		if err = json.NewEncoder(stdout).Encode(report); err != nil { fmt.Fprintln(stderr, "migrationagent:", err); return 1 }
+		return 0
 	}
 	if candidateOffsets != nil {
 		offsets, err := parseCandidateOffsets(*candidateOffsets)
