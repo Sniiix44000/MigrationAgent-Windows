@@ -12,6 +12,7 @@
     <div class="brand"><span aria-hidden="true">⇄</span> MigrationAgent</div>
     <nav aria-label="Navigation">
       <a id="nav-migrations" href="#migrations" aria-current="page">Migrations</a>
+      <a id="nav-groups" href="#groups" hidden>Groupes</a>
       <a id="nav-journal" href="#journal">Journal</a>
       <a id="nav-deployments" href="#deployments" hidden>Déploiements</a>
       <a id="nav-connections" href="#connections" hidden>Connexions</a>
@@ -84,6 +85,14 @@
             <option value="">Toutes les modifications</option>
             <option value="migration_created">Créations de migration</option>
             <option value="migration_updated">Paramètres des migrations</option>
+            <option value="migration_group_created">Créations de groupe</option>
+            <option value="migration_group_updated">Modifications de groupe</option>
+            <option value="group_cutover_scheduled">Bascules planifiées</option>
+            <option value="group_cutover_cancelled">Bascules annulées</option>
+            <option value="group_cutover_triggered">Bascules déclenchées</option>
+            <option value="group_cutover_missed">Bascules manquées</option>
+            <option value="group_cutover_completed">Bascules terminées</option>
+            <option value="group_cutover_failed">Échecs de bascule de groupe</option>
             <option value="agent_enrolled">Enrôlements</option>
             <option value="agent_revoked">Retraits d’enrôlement</option>
             <option value="windows_profile_created">Créations de profil Windows</option>
@@ -113,7 +122,35 @@
       </div>
       <div id="connections-list"></div>
     </section>
+    <section id="groups-view" class="journal" aria-labelledby="groups-heading" hidden>
+      <div class="section-head batch-header">
+        <div><h2 id="groups-heading">Groupes de migration</h2><p class="info-note">Regroupez des migrations existantes pour préparer une opération coordonnée.</p></div>
+        <button id="create-group" class="primary" type="button">Créer un groupe</button>
+      </div>
+      <p id="groups-error" class="error" role="alert" hidden></p>
+      <div id="groups-list"></div>
+    </section>
   </main>
+  <dialog id="group-dialog" aria-labelledby="group-dialog-title">
+    <form id="group-form">
+      <div class="section-head"><h2 id="group-dialog-title">Créer un groupe</h2><button type="button" class="close" data-close="group-dialog" aria-label="Fermer">×</button></div>
+      <label>Nom du groupe<input name="name" required maxlength="120" placeholder="Migration du site de Paris"></label>
+      <fieldset><legend>Migrations membres</legend><div id="group-members"></div></fieldset>
+      <p id="group-form-error" class="error" role="alert" hidden></p>
+      <button id="group-save" type="submit" class="primary">Créer le groupe</button>
+    </form>
+  </dialog>
+  <dialog id="schedule-dialog" aria-labelledby="schedule-title">
+    <form id="schedule-form">
+      <div class="section-head"><h2 id="schedule-title">Planifier une bascule</h2><button type="button" class="close" data-close="schedule-dialog" aria-label="Fermer">×</button></div>
+      <p id="schedule-group-name"></p>
+      <label>Date et heure de Paris<input name="localTime" type="datetime-local" step="60" required></label>
+      <label>Décalage UTC<select name="offset" required disabled><option value="">Choisir une date et une heure</option></select></label>
+      <p id="schedule-time-help" class="info-note" role="status">Les heures qui n’existent pas lors du passage à l’heure d’été sont refusées. Lors de l’heure répétée, choisissez le décalage voulu.</p>
+      <p id="schedule-form-error" class="error" role="alert" hidden></p>
+      <button id="schedule-save" type="submit" class="primary" disabled>Planifier la bascule</button>
+    </form>
+  </dialog>
   <dialog id="target-report-dialog" aria-labelledby="target-report-title">
     <div class="section-head">
       <h2 id="target-report-title">Contrôle de la cible Proxmox</h2>

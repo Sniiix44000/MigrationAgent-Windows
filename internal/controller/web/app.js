@@ -8,6 +8,7 @@ const jobs = { inventory: 'Inventaire', deploy: 'Déploiement de l’agent', pre
 const statuses = { queued: 'En file', running: 'En cours', waiting: 'Validation requise', reconcile: 'À réconcilier', succeeded: 'Terminée', failed: 'Échec' };
 const events = { requested: 'Demandée', entered: 'Étape ouverte', started: 'Démarrée', verified: 'Validée', completed: 'Terminée', failed: 'Échec', interrupted: 'Interrompue', safe_retry_confirmed: 'Reprise autorisée', abort_requested: 'Arrêt demandé', cancelled_after_cleanup: 'Annulée après arrêt de la VM de test', target_writes_never_opened: 'Écritures cible restées fermées' };
 let model;
+let serverClockOffset = 0;
 let selected = '';
 let pending = false;
 let refreshing = false;
@@ -32,6 +33,21 @@ const allowed = role => model.role === 'admin' || model.role === role;
 const needsWindowsCredentials = (job, phase) => job.kind === 'deploy' && !model.simulation &&
   (!model.enrollment || phase.key !== 'verify_enrollment') && !job.windowsProfileId;
 const date = value => new Intl.DateTimeFormat('fr-FR', { dateStyle: 'short', timeStyle: 'medium', timeZone: 'Europe/Paris' }).format(new Date(value));
+const parisParts = instant => Object.fromEntries(new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Paris', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(new Date(instant)).filter(part => part.type !== 'literal').map(part => [part.type, Number(part.value)]));
+function parisCandidates(value) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/.exec(value);
+  if (!match) return [];
+  const [, y, mo, d, h, mi] = match.map(Number);
+  const localAsUTC = Date.UTC(y, mo - 1, d, h, mi);
+  const offsets = new Set();
+  for (const month of [0, 3, 6, 9]) {
+    const p = parisParts(Date.UTC(y, month, 1));
+    offsets.add((Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute) - Date.UTC(y, month, 1)) / 60000);
+  }
+  return [...offsets].map(offset => ({ instant: localAsUTC - offset * 60000, offset }))
+    .filter(candidate => { const p = parisParts(candidate.instant); return p.year === y && p.month === mo && p.day === d && p.hour === h && p.minute === mi; })
+    .sort((a, b) => a.instant - b.instant);
+}
 const duration = seconds => {
   const n = Math.max(0, Math.floor(seconds));
   return [Math.floor(n / 3600), Math.floor(n / 60) % 60, n % 60].map(x => String(x).padStart(2, '0')).join(':');
@@ -80,9 +96,14 @@ async function reload(force = false) {
   if (refreshing) return;
   refreshing = true;
   try {
+    const requestStartedAt = Date.now();
     const next = await api('/dashboard');
+    const responseReceivedAt = Date.now();
+    if (next.serverTime) serverClockOffset = Date.parse(next.serverTime) - (requestStartedAt + responseReceivedAt) / 2;
     $('connection').textContent = 'Contrôleur connecté';
-    const snapshot = JSON.stringify(next);
+    const dashboard = { ...next };
+    delete dashboard.serverTime;
+    const snapshot = JSON.stringify(dashboard);
     if (force || snapshot !== latestSnapshot) {
       latestSnapshot = snapshot;
       model = next;
@@ -102,19 +123,23 @@ function showPage() {
   const canDeploy = Boolean(model && allowed('deploy'));
   const deployments = window.location.hash === '#deployments' && canDeploy;
   const connections = window.location.hash === '#connections' && model?.role === 'admin';
-  $('page-title').textContent = connections ? 'Connexions' : deployments ? 'Déploiements' : journal ? 'Journal des opérations' : 'Migrations';
-  $('workspace').hidden = journal || deployments || connections;
+  const groups = window.location.hash === '#groups' && Boolean(model && allowed('cutover'));
+  $('page-title').textContent = groups ? 'Groupes de migration' : connections ? 'Connexions' : deployments ? 'Déploiements' : journal ? 'Journal des opérations' : 'Migrations';
+  $('workspace').hidden = journal || deployments || connections || groups;
   $('operation-journal').hidden = !journal;
   $('deployments-view').hidden = !deployments;
   $('connections-view').hidden = !connections;
+  $('groups-view').hidden = !groups;
   $('nav-deployments').hidden = !canDeploy;
   $('nav-connections').hidden = model?.role !== 'admin';
-  for (const [link, current] of [[$('nav-migrations'), !journal && !deployments && !connections], [$('nav-journal'), journal], [$('nav-deployments'), deployments], [$('nav-connections'), connections]]) {
+  $('nav-groups').hidden = !model || !allowed('cutover');
+  $('create-group').hidden = !groups;
+  for (const [link, current] of [[$('nav-migrations'), !journal && !deployments && !connections && !groups], [$('nav-groups'), groups], [$('nav-journal'), journal], [$('nav-deployments'), deployments], [$('nav-connections'), connections]]) {
     if (current) link.setAttribute('aria-current', 'page');
     else link.removeAttribute('aria-current');
   }
-  $('create').hidden = journal || deployments || connections || !model || !allowed('replicate');
-  $('example').hidden = journal || deployments || connections || !model || !allowed('replicate') || model.migrations.length > 0;
+  $('create').hidden = journal || deployments || connections || groups || !model || !allowed('replicate');
+  $('example').hidden = journal || deployments || connections || groups || !model || !allowed('replicate') || model.migrations.length > 0;
   if (connections && !$('connections-list').childElementCount) loadConnections();
 }
 
@@ -256,6 +281,127 @@ function renderDeployments() {
   }).join('') || '<p class="empty">Ajoutez une migration avec sa source Windows pour préparer un lot.</p>';
 }
 
+function renderGroups() {
+  $('groups-list').innerHTML = (model.groups ?? []).map(group => {
+    const members = group.migrationIds.map(id => model.migrations.find(m => m.id === id)).filter(Boolean);
+    const schedules = (model.groupSchedules ?? []).filter(schedule => schedule.groupId === group.id).map(schedule => {
+      const state = { scheduled: 'Planifiée', cancelled: 'Annulée', missed: 'Manquée', triggered: 'Déclenchée', completed: 'Terminée', failed: 'Échec', partial_failure: 'Résultat partiel' }[schedule.state] ?? schedule.state;
+      const cancel = schedule.state === 'scheduled' && Date.parse(schedule.scheduledAt) > Date.parse(model.serverTime)
+        ? '<button type="button" data-cancel-schedule="' + html(schedule.id) + '">Annuler</button>' : '';
+      const jobs = schedule.jobIds?.length ? '<div class="group-jobs">' + schedule.jobIds.map(id => model.jobs.find(job => job.id === id)).filter(Boolean).map(job => {
+        const migration = model.migrations.find(m => m.id === job.migrationId);
+        const phase = model.workflows.cutover?.[job.step]?.label;
+        return '<small><strong>' + html(migration?.name ?? job.migrationId) + '</strong> · ' + html(statuses[job.state] ?? job.state) +
+          (phase && ['queued', 'running', 'waiting', 'reconcile'].includes(job.state) ? ' · ' + html(phase) : '') +
+          (job.failure ? ' · ' + html(job.failure) + (job.failureCode ? ' [' + html(job.failureCode) + ']' : '') : '') + '</small>';
+      }).join('') + '</div>' : '';
+      return '<div class="group-schedule"><span><strong>' + html(state) + '</strong> · ' + html(date(schedule.scheduledAt)) + jobs + '</span>' + cancel + '</div>';
+    }).join('');
+    return '<section class="deployment-row group-row"><div><strong>' + html(group.name) + '</strong><small>' + members.length + ' migrations</small></div>' +
+      '<div>' + members.map(m => '<span class="group-member">' + html(m.name) + '</span>').join('') + '</div>' +
+      '<div class="actions"><button type="button" data-schedule-group="' + html(group.id) + '">Planifier une bascule</button><button type="button" data-edit-group="' + html(group.id) + '">Modifier</button></div>' + schedules + '</section>';
+  }).join('') || '<p class="empty">Aucun groupe. Créez-en un pour réunir des migrations existantes.</p>';
+  $('groups-list').querySelectorAll('[data-edit-group]').forEach(button => button.addEventListener('click', () => editGroup(button.dataset.editGroup)));
+  $('groups-list').querySelectorAll('[data-schedule-group]').forEach(button => button.addEventListener('click', () => scheduleGroup(button.dataset.scheduleGroup)));
+  $('groups-list').querySelectorAll('[data-cancel-schedule]').forEach(button => button.addEventListener('click', () => cancelGroupSchedule(button.dataset.cancelSchedule)));
+}
+
+function scheduleGroup(id) {
+  const group = model.groups.find(item => item.id === id);
+  $('schedule-form').dataset.groupId = id;
+  $('schedule-group-name').textContent = group.name + ' · ' + group.migrationIds.length + ' migrations';
+  $('schedule-form').elements.localTime.value = '';
+  updateScheduleOffsets();
+  $('schedule-form-error').hidden = true;
+  $('schedule-dialog').showModal();
+}
+
+function updateScheduleOffsets() {
+  const form = $('schedule-form');
+  const select = form.elements.offset;
+  const candidates = parisCandidates(form.elements.localTime.value);
+  if (!candidates.length) {
+    select.innerHTML = '<option value="">' + (form.elements.localTime.value ? 'Cette heure n’existe pas à Paris' : 'Choisir une date et une heure') + '</option>';
+    select.disabled = true;
+    $('schedule-save').disabled = true;
+    return;
+  }
+  const options = candidates.map(candidate => {
+    const sign = candidate.offset >= 0 ? '+' : '-';
+    const absolute = Math.abs(candidate.offset);
+    const label = 'UTC' + sign + String(Math.floor(absolute / 60)).padStart(2, '0') + ':' + String(absolute % 60).padStart(2, '0');
+    return '<option value="' + candidate.instant + '">' + label + (candidates.length > 1 ? (candidate.offset === 120 ? ' · heure d’été' : ' · heure d’hiver') : '') + '</option>';
+  }).join('');
+  select.innerHTML = (candidates.length > 1 ? '<option value="" selected disabled>Choisissez le décalage UTC</option>' : '') + options;
+  select.disabled = false;
+  $('schedule-save').disabled = candidates.length > 1;
+}
+
+$('schedule-form').elements.localTime.addEventListener('input', updateScheduleOffsets);
+$('schedule-form').elements.offset.addEventListener('change', () => { $('schedule-save').disabled = !$('schedule-form').elements.offset.value; });
+$('schedule-form').addEventListener('submit', async event => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const button = $('schedule-save');
+  button.disabled = true;
+  try {
+    const scheduledAt = new Date(Number(form.elements.offset.value)).toISOString();
+    await post('/groups/' + encodeURIComponent(form.dataset.groupId) + '/schedules', { scheduledAt }, { 'Idempotency-Key': crypto.randomUUID() });
+    $('schedule-dialog').close();
+    await reload(true);
+  } catch (failure) {
+    $('schedule-form-error').textContent = failure.message;
+    $('schedule-form-error').hidden = false;
+  } finally { updateScheduleOffsets(); }
+});
+
+async function cancelGroupSchedule(id) {
+  if (!window.confirm('Annuler cette bascule planifiée ?')) return;
+  try {
+    await post('/group-schedules/' + encodeURIComponent(id) + '/cancel', {});
+    await reload(true);
+  } catch (failure) {
+    $('groups-error').textContent = failure.message;
+    $('groups-error').hidden = false;
+  }
+}
+
+function editGroup(id = '') {
+  const group = model.groups.find(item => item.id === id);
+  const form = $('group-form');
+  form.dataset.groupId = id;
+  $('group-dialog-title').textContent = group ? 'Modifier le groupe' : 'Créer un groupe';
+  $('group-save').textContent = group ? 'Enregistrer le groupe' : 'Créer le groupe';
+  form.elements.name.value = group?.name ?? '';
+  $('group-members').innerHTML = model.migrations.map(migration =>
+    '<label class="group-choice"><input type="checkbox" value="' + html(migration.id) + '"' +
+    (group?.migrationIds.includes(migration.id) ? ' checked' : '') + '> ' + html(migration.name) + ' <small>' + html(migration.source) + '</small></label>'
+  ).join('') || '<p class="empty">Créez une migration avant de composer un groupe.</p>';
+  $('group-form-error').hidden = true;
+  $('group-dialog').showModal();
+}
+
+$('create-group').addEventListener('click', () => editGroup());
+$('group-form').addEventListener('submit', async event => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const button = $('group-save');
+  const migrationIds = [...$('group-members').querySelectorAll('input:checked')].map(input => input.value);
+  const body = { name: form.elements.name.value.trim(), migrationIds };
+  button.disabled = true;
+  $('group-form-error').hidden = true;
+  try {
+    const id = form.dataset.groupId;
+    if (id) await api('/groups/' + encodeURIComponent(id), { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    else await post('/groups', body, { 'Idempotency-Key': crypto.randomUUID() });
+    $('group-dialog').close();
+    await reload(true);
+  } catch (failure) {
+    $('group-form-error').textContent = failure.message;
+    $('group-form-error').hidden = false;
+  } finally { button.disabled = false; }
+});
+
 async function loadWindowsProfiles() {
   if (!model.windowsProfiles || !allowed('deploy')) return;
   windowsProfiles = await api('/windows-profiles');
@@ -350,6 +496,7 @@ function render() {
   showPage();
   $('mode').hidden = !model.simulation;
   if (allowed('deploy')) renderDeployments();
+  if (allowed('cutover')) renderGroups();
   const jobsByID = renderMigrationList();
   const migration = model.migrations.find(m => m.id === selected);
   const active = jobsByID.get(migration?.activeJob);
@@ -442,6 +589,10 @@ const auditMore = $('audit-more');
 const auditRefresh = $('audit-refresh');
 const auditActions = {
   migration_created: 'Migration créée', migration_updated: 'Paramètres modifiés',
+  migration_group_created: 'Groupe créé', migration_group_updated: 'Groupe modifié',
+  group_cutover_scheduled: 'Bascule de groupe planifiée', group_cutover_cancelled: 'Bascule de groupe annulée',
+  group_cutover_triggered: 'Bascule de groupe déclenchée', group_cutover_missed: 'Bascule de groupe manquée',
+  group_cutover_completed: 'Bascule de groupe terminée', group_cutover_failed: 'Résultat de bascule de groupe incomplet',
   agent_enrolled: 'Agent enrôlé', agent_revoked: 'Enrôlement retiré',
   windows_profile_created: 'Profil Windows créé', windows_profile_default_changed: 'Profil par défaut modifié'
 };
@@ -471,7 +622,7 @@ async function loadAudit(append = false) {
     if (signal.aborted) return;
     list.insertAdjacentHTML('beforeend', page.entries.map(e => '<div class="row"><strong>' +
       html(auditActions[e.action] ?? e.action) + '</strong><span>' +
-      html([e.migrationName || e.step, e.actor].filter(Boolean).join(' · ')) + '</span><time datetime="' +
+      html([e.groupName || e.migrationName || e.step, e.actor].filter(Boolean).join(' · ')) + '</span><time datetime="' +
       html(e.at) + '">' + html(date(e.at)) + '</time></div>').join(''));
     auditBefore = page.nextBefore ?? 0;
     auditMore.hidden = !auditBefore;
@@ -674,7 +825,7 @@ function task(operation, migration) {
 }
 
 function tick() {
-  const now = Date.now();
+  const now = Date.now() + serverClockOffset;
   for (const timer of document.querySelectorAll('time[data-start]')) {
     timer.textContent = duration(((timer.dataset.finish ? Date.parse(timer.dataset.finish) : now) - Date.parse(timer.dataset.start)) / 1000);
   }

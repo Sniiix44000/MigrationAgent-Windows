@@ -62,6 +62,25 @@ type Rehearsal struct {
 	Seconds float64   `json:"seconds"`
 }
 
+// MigrationGroup collects existing migrations for coordinated operations.
+type MigrationGroup struct {
+	ID           string    `json:"id"`
+	Name         string    `json:"name"`
+	MigrationIDs []string  `json:"migrationIds"`
+	CreatedAt    time.Time `json:"createdAt"`
+	UpdatedAt    time.Time `json:"updatedAt"`
+}
+
+type GroupSchedule struct {
+	ID           string    `json:"id"`
+	GroupID      string    `json:"groupId"`
+	MigrationIDs []string  `json:"migrationIds"`
+	ScheduledAt  time.Time `json:"scheduledAt"`
+	CreatedAt    time.Time `json:"createdAt"`
+	State        string    `json:"state"`
+	JobIDs       []string  `json:"jobIds,omitempty"`
+}
+
 type Metrics struct {
 	BytesRead               int64             `json:"bytesRead,omitempty"`
 	BytesChanged            int64             `json:"bytesChanged,omitempty"`
@@ -154,12 +173,14 @@ type state struct {
 	Enrollments           map[string]agentIdentity        `json:"enrollments,omitempty"`
 	Migrations            map[string]*Migration           `json:"migrations"`
 	Jobs                  map[string]*Job                 `json:"jobs"`
+	Groups                map[string]*MigrationGroup      `json:"groups,omitempty"`
+	GroupSchedules        map[string]*GroupSchedule       `json:"groupSchedules,omitempty"`
 	Requests              map[string]string               `json:"requests"`
 	Audit                 []Event                         `json:"audit"`
 }
 
 func emptyState() *state {
-	return &state{Migrations: map[string]*Migration{}, Jobs: map[string]*Job{}, Requests: map[string]string{}, Enrollments: map[string]agentIdentity{}}
+	return &state{Migrations: map[string]*Migration{}, Jobs: map[string]*Job{}, Groups: map[string]*MigrationGroup{}, GroupSchedules: map[string]*GroupSchedule{}, Requests: map[string]string{}, Enrollments: map[string]agentIdentity{}}
 }
 
 var errMissing = errors.New("ressource introuvable")

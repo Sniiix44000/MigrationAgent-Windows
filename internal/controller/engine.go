@@ -195,6 +195,7 @@ type Engine struct {
 	agentTrustPEM string
 	secrets       sync.Map
 	wake          chan struct{}
+	runStartedAt  time.Time
 }
 
 func NewEngine(store Store, runner Runner, simulation bool) *Engine {
@@ -236,6 +237,7 @@ func (e *Engine) signal() {
 }
 
 func (e *Engine) Run(ctx context.Context) {
+	e.runStartedAt = time.Now().UTC()
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	for ctx.Err() == nil {
@@ -260,6 +262,8 @@ func (e *Engine) work(ctx context.Context) (bool, error) {
 	var missingCredentials bool
 	err := e.store.Update(ctx, func(s *state) error {
 		now := time.Now().UTC()
+		e.runDueGroupSchedules(s, now)
+		refreshGroupScheduleStates(s, now)
 		for _, m := range s.Migrations {
 			if m.NextCopyAt == nil || m.NextCopyAt.After(now) || permitted(m, "precopy") != nil || e.ready("precopy") != nil {
 				continue
@@ -271,7 +275,7 @@ func (e *Engine) work(ctx context.Context) (bool, error) {
 		}
 		var selected *Job
 		for _, j := range s.Jobs {
-			if j.State == "queued" && (selected == nil || j.StartedAt.Before(selected.StartedAt)) {
+			if j.State == "queued" && (selected == nil || j.StartedAt.Before(selected.StartedAt) || (j.StartedAt.Equal(selected.StartedAt) && j.ID < selected.ID)) {
 				selected = j
 			}
 		}

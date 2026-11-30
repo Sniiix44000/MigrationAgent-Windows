@@ -8,6 +8,7 @@ import (
 type auditEntry struct {
 	Event
 	MigrationName string `json:"migrationName,omitempty"`
+	GroupName     string `json:"groupName,omitempty"`
 }
 
 type auditPage struct {
@@ -53,6 +54,13 @@ func (e *Engine) readAudit(w http.ResponseWriter, r *http.Request) {
 			entry := auditEntry{Event: event}
 			if m := s.Migrations[event.Step]; m != nil {
 				entry.MigrationName = m.Name
+			}
+			if group := s.Groups[event.Step]; group != nil {
+				entry.GroupName = group.Name
+			} else if schedule := s.GroupSchedules[event.Step]; schedule != nil {
+				if group := s.Groups[schedule.GroupID]; group != nil {
+					entry.GroupName = group.Name
+				}
 			}
 			page.Entries = append(page.Entries, entry)
 		}

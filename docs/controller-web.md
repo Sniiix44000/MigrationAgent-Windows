@@ -2,13 +2,15 @@
 
 Le contrôleur sert une interface en français et une API JSON sous `/v1`. Il suit les migrations Windows vers Proxmox, les générations vérifiées, les opérations et les décisions des opérateurs.
 
+Les durées affichées utilisent l’heure UTC publiée par `GET /v1/dashboard` (`serverTime`). Synchroniser l’horloge du serveur Linux avec NTP ; le contrôleur ne règle pas l’horloge du poste opérateur. Les écrans et les journaux opérateur présentent les instants en `Europe/Paris`.
+
 Dans **Migrations**, sélectionner une ligne du tableau pour afficher les commandes et le suivi de la source. Les filtres permettent notamment d’isoler les opérations actives et les migrations à vérifier. Dans **Journal**, rechercher une opération par migration, identifiant ou code de diagnostic, puis ouvrir sa ligne pour consulter les événements ou télécharger le journal.
 
 Dans la fiche de migration, ouvrir **Informations de la migration → Inventaire Windows** pour consulter l’hôte, les interfaces réseau, les disques et leurs partitions, les volumes et les alertes de collecte. Les fiches qui contiennent un ancien résumé affichent ces détails à réception d’un nouveau rapport de l’agent.
 
 **Dernier relevé reçu** indique quand le contrôleur a obtenu cet inventaire. **Télécharger le JSON** exporte cet inventaire et les références de sa source. L’export indique si le relevé provient du mode simulation.
 
-Les bascules de groupe à l’heure de Paris sont prévues dans la [feuille de route du pilote](architecture.md#feuille-de-route-du-pilote). Les étapes ci-dessous décrivent le parcours de bascule individuelle.
+La vue **Groupes** permet aux rôles de bascule et administrateur de créer un groupe, modifier ses membres, planifier une bascule ponctuelle et l’annuler avant son déclenchement. La planification conserve les migrations sélectionnées même si le groupe est modifié ensuite. Saisir l’heure de Paris ; les heures inexistantes au passage à l’heure d’été sont refusées et l’heure répétée propose les deux décalages UTC. À l’échéance, le contrôleur crée un job par migration et réévalue ses prérequis. La vue affiche ensuite l’étape, le résultat et le diagnostic de chaque job ainsi qu’un état agrégé de la planification. Une planification arrivée à échéance alors que le contrôleur était arrêté est marquée **Manquée**. Les étapes détaillées de bascule restent celles du parcours individuel.
 
 ## Lire l’inventaire des hyperviseurs
 

@@ -32,10 +32,13 @@ type actor struct{ name, role string }
 func (a actor) can(role string) bool { return a.role == role || a.role == "admin" }
 
 type Dashboard struct {
+	ServerTime      time.Time          `json:"serverTime"`
 	WindowsProfiles bool               `json:"windowsProfiles,omitempty"`
 	Simulation      bool               `json:"simulation"`
 	Enrollment      bool               `json:"enrollment"`
 	Role            string             `json:"role"`
+	Groups          []MigrationGroup   `json:"groups"`
+	GroupSchedules  []GroupSchedule    `json:"groupSchedules"`
 	Migrations      []*Migration       `json:"migrations"`
 	Jobs            []*Job             `json:"jobs"`
 	Audit           []Event            `json:"audit"`
@@ -64,6 +67,7 @@ var jobRoles = map[string]string{"inventory": "replicate", "deploy": "deploy", "
 
 func NewHandler(e *Engine, accounts map[string]Account, anonymousDemo bool) http.Handler {
 	mux := http.NewServeMux()
+	e.registerMigrationGroups(mux, accounts, anonymousDemo)
 	e.registerWindowsProfiles(mux, accounts, anonymousDemo)
 	e.registerConnections(mux, accounts, anonymousDemo)
 	if e.agentOrigin != "" {
@@ -82,8 +86,14 @@ func NewHandler(e *Engine, accounts map[string]Account, anonymousDemo bool) http
 	})
 	mux.HandleFunc("GET /v1/dashboard", func(w http.ResponseWriter, r *http.Request) {
 		a, _ := authenticate(r, accounts, anonymousDemo)
-		out := Dashboard{Simulation: e.simulation, Enrollment: e.agentOrigin != "", WindowsProfiles: e.profileCipher != nil, Role: a.role, Workflows: workflows, Migrations: []*Migration{}, Jobs: []*Job{}, Audit: []Event{}}
+		out := Dashboard{ServerTime: time.Now().UTC(), Simulation: e.simulation, Enrollment: e.agentOrigin != "", WindowsProfiles: e.profileCipher != nil, Role: a.role, Workflows: workflows, Groups: []MigrationGroup{}, GroupSchedules: []GroupSchedule{}, Migrations: []*Migration{}, Jobs: []*Job{}, Audit: []Event{}}
 		err := e.store.View(r.Context(), func(s *state) error {
+			for _, group := range s.Groups {
+				out.Groups = append(out.Groups, *group)
+			}
+			for _, schedule := range s.GroupSchedules {
+				out.GroupSchedules = append(out.GroupSchedules, *schedule)
+			}
 			for _, m := range s.Migrations {
 				out.Migrations = append(out.Migrations, m)
 			}
@@ -97,8 +107,32 @@ func NewHandler(e *Engine, accounts map[string]Account, anonymousDemo bool) http
 			sendError(w, err)
 			return
 		}
-		sort.Slice(out.Migrations, func(i, j int) bool { return out.Migrations[i].CreatedAt.After(out.Migrations[j].CreatedAt) })
-		sort.Slice(out.Jobs, func(i, j int) bool { return out.Jobs[i].StartedAt.After(out.Jobs[j].StartedAt) })
+		sort.Slice(out.Migrations, func(i, j int) bool {
+			if out.Migrations[i].CreatedAt.Equal(out.Migrations[j].CreatedAt) {
+				return out.Migrations[i].ID < out.Migrations[j].ID
+			}
+			return out.Migrations[i].CreatedAt.After(out.Migrations[j].CreatedAt)
+		})
+		sort.Slice(out.Jobs, func(i, j int) bool {
+			if out.Jobs[i].StartedAt.Equal(out.Jobs[j].StartedAt) {
+				return out.Jobs[i].ID < out.Jobs[j].ID
+			}
+			return out.Jobs[i].StartedAt.After(out.Jobs[j].StartedAt)
+		})
+		sort.Slice(out.Groups, func(i, j int) bool {
+			left, right := strings.ToLower(out.Groups[i].Name), strings.ToLower(out.Groups[j].Name)
+			if left == right {
+				return out.Groups[i].ID < out.Groups[j].ID
+			}
+			return left < right
+		})
+		sort.Slice(out.GroupSchedules, func(i, j int) bool {
+			if out.GroupSchedules[i].ScheduledAt.Equal(out.GroupSchedules[j].ScheduledAt) {
+				return out.GroupSchedules[i].ID < out.GroupSchedules[j].ID
+			}
+			return out.GroupSchedules[i].ScheduledAt.Before(out.GroupSchedules[j].ScheduledAt)
+		})
+		w.Header().Set("Cache-Control", "no-store")
 		respond(w, http.StatusOK, out)
 	})
 	mux.HandleFunc("POST /v1/migrations", func(w http.ResponseWriter, r *http.Request) {
@@ -592,6 +626,9 @@ var operatorEvents = map[string]string{
 	"interrupted": "Interrompue", "safe_retry_confirmed": "Reprise autorisée",
 	"abort_requested": "Arrêt demandé", "cancelled_after_cleanup": "Annulée après nettoyage",
 	"target_writes_never_opened": "Écritures cible restées fermées",
+	"group_cutover_scheduled":    "Bascule de groupe planifiée", "group_cutover_cancelled": "Bascule de groupe annulée",
+	"group_cutover_triggered": "Bascule de groupe déclenchée", "group_cutover_missed": "Bascule de groupe manquée",
+	"group_cutover_completed": "Bascule de groupe terminée", "group_cutover_failed": "Résultat de bascule de groupe incomplet",
 }
 
 func authenticate(r *http.Request, accounts map[string]Account, demo bool) (actor, bool) {

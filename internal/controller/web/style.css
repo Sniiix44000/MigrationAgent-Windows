@@ -136,6 +136,15 @@ button.danger { color: #9b392c; }
 .connection-credentials { margin: 0 0 12px; border: 1px solid var(--stroke); border-radius: 8px; }
 #connections-list small { display: block; color: var(--muted); margin-top: 3px; }
 .deployment-row { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr) auto; gap: 12px; align-items: center; border-top: 1px solid var(--stroke); font-size: 13px; overflow-wrap: anywhere; }
+.group-row > div:nth-child(2) { display: flex; flex-wrap: wrap; gap: 5px; }
+.group-member { border-radius: 16px; padding: 4px 8px; background: var(--blue); color: #174e78; font-size: 12px; }
+.group-choice { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; padding: 8px 4px; border-bottom: 1px solid var(--stroke); }
+.group-choice small { margin-left: auto; color: var(--muted); }
+.group-schedule { grid-column: 1 / -1; display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 9px 0 0; border-top: 1px solid var(--stroke); }
+.group-schedule > span { display: block; flex: 1; min-width: 0; }
+.group-schedule small { display: block; margin-top: 4px; color: var(--muted); }
+.group-jobs { margin-top: 8px; }
+.group-jobs small { overflow-wrap: anywhere; }
 .deployment-row small, .batch-choice small { display: block; margin-top: 3px; color: var(--muted); }
 .deployment-row .deployment-error { color: #893124; }
 .deployment-steps { grid-column: 1 / -1; border: 0; padding: 0; }
