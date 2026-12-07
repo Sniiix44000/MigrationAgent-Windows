@@ -43,6 +43,8 @@ func main() {
 
 func commandFailure(step string) (string, string) {
 	switch step {
+	case "etw-qualify":
+		return "CBT_COMPARE_FAILED", "Vérifier le rapport du témoin, la carte ETW ou les pertes de collecte."
 	case "inventory":
 		return "INVENTORY_FAILED", "La collecte a échoué. Vérifier les droits et les services d’inventaire Windows."
 	case "serve", "service":
@@ -71,7 +73,7 @@ func commandFailure(step string) (string, string) {
 func commandName(args []string) string {
 	if len(args) != 0 {
 		switch args[0] {
-	case "inventory", "serve", "snapshot-info", "capture", "capture-system", "delta", "apply", "compare-cbt", "usn-checkpoint", "send", "receive",
+	case "inventory", "serve", "snapshot-info", "capture", "capture-system", "delta", "apply", "compare-cbt", "etw-qualify", "usn-checkpoint", "send", "receive",
 			"gpt-info", "gpt-extract", "gpt-partition-hash", "gpt-assemble", "gpt-delta", "gpt-apply",
 			"gpt-apply-direct", "service", "install-service", "remove-service", "upgrade-service":
 			return args[0]
@@ -102,6 +104,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, provider 
 			return runSnapshotInfo(ctx, args[1:], stdout, stderr)
 		case "capture", "delta", "apply", "compare-cbt", "usn-checkpoint":
 			return runCopy(ctx, args, stdout, stderr)
+		case "etw-qualify":
+			return runETWQualification(ctx, args[1:], stdout, stderr)
 		case "capture-system":
 			return runCaptureSystem(ctx, args[1:], stdout, stderr)
 		case "send", "receive":
@@ -114,7 +118,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, provider 
 		return serve(ctx, stderr, provider)
 	}
 	if len(args) != 1 || args[0] != "inventory" {
-		fmt.Fprintln(stderr, "Usage: migrationagent <inventory|serve|snapshot-info|capture|capture-system|delta|apply|compare-cbt|usn-checkpoint|send|receive|gpt-info|gpt-extract|gpt-partition-hash|gpt-assemble|gpt-delta|gpt-apply|gpt-apply-direct>")
+		fmt.Fprintln(stderr, "Usage: migrationagent <inventory|serve|snapshot-info|capture|capture-system|delta|apply|compare-cbt|etw-qualify|usn-checkpoint|send|receive|gpt-info|gpt-extract|gpt-partition-hash|gpt-assemble|gpt-delta|gpt-apply|gpt-apply-direct>")
 		return 2
 	}
 

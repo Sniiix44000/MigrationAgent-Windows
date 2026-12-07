@@ -196,3 +196,7 @@ Get-Service MigrationAgent
 ```
 
 Une installation neuve exige toujours le fichier d’enrôlement fourni par le contrôleur.
+
+## Qualification ETW du suivi des écritures
+
+La trace Windows 10 Entreprise (build 19045) a livré 924 événements Kernel-Disk d’écriture en UTC sous Windows PowerShell 5.1. Les tests Go couvrent la fragmentation du témoin, les doublons, les événements hors fenêtre ou sur un autre disque et la vérification de l’empreinte XML. La validation de bout en bout reste à faire avec une nouvelle capture en administrateur sur Windows Server 2025. [Procédure](docs/windows-p2v-rd.md#outil-de-qualification-etw)

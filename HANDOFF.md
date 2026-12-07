@@ -14,6 +14,8 @@ Un test HTTPS automatisé confirme qu’un même client, avec la seule racine pr
 
 ### Suivi des blocs modifiés (CBT)
 
+**Qualification ETW du 7 décembre 2026.** La trace Windows 10 Entreprise (build 19045) a livré 924 événements Kernel-Disk d’écriture en UTC sous Windows PowerShell 5.1. Les tests Go couvrent la fragmentation du témoin, les doublons, les événements hors fenêtre ou sur un autre disque et la vérification de l’empreinte XML. La validation de bout en bout reste à faire avec une nouvelle capture en administrateur sur Windows Server 2025. [Procédure](docs/windows-p2v-rd.md#outil-de-qualification-etw)
+
 **État au 30 novembre 2026.** Le moteur de delta rapporte les octets lus dans la référence et le cliché courant, ainsi que la durée du balayage. Cette durée comprend la lecture, le calcul des empreintes, la comparaison, la compression et l’écriture des blocs modifiés. Le test de reconstruction vérifie également les compteurs sur une image avec un dernier bloc partiel.
 
 **Mesure de référence.** Le script `scripts/measure-cbt-baseline.ps1` capture deux images NTFS via VSS, avec une remise à zéro du fichier témoin entre les captures. Il vérifie les compteurs du balayage et le SHA-256 de l’image reconstruite. La syntaxe PowerShell et le diff Git ont été vérifiés. L’essai VSS reste à exécuter avec une session Windows élevée et un volume dédié. [Procédure de mesure](docs/system-disk.md#mesurer-le-balayage-de-référence-du-cbt)
