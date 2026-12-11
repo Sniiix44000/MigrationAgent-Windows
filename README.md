@@ -52,7 +52,7 @@ Le parcours visé s’inspire d’**OpenText Migrate** pour la synchronisation p
 | **1. Préparer** | Inventorier les disques, les secteurs, les partitions et les volumes. Identifier le mode de démarrage, les applications, leurs volumes et les dépendances réseau. Provisionner la cible et préparer ses paramètres de démarrage. | En service |
 | **2. Faire la copie initiale à chaud** | Créer l’ensemble d’instantanés VSS initial. Lire les blocs depuis cet état stable et construire une image de base côté réception. | En service, avec gel VSS temporaire des écritures pendant la création des instantanés |
 | **3. Précopier les changements** | Créer de nouveaux ensembles d’instantanés. Comparer les blocs à la dernière génération validée, transférer les différences et les appliquer à la cible. Répéter jusqu’à ce que la durée estimée de la bascule respecte le budget convenu. | En service |
-| **4. Appliquer le delta final** | Retirer le trafic de la source, arrêter ou mettre en pause les applications qui écrivent, puis capturer l’état final. Appliquer et vérifier le dernier delta sur les disques de destination. | Écritures applicatives suspendues |
+| **4. Synchroniser à froid** | Retirer le trafic de la source, arrêter proprement Windows et démarrer la source sous un Linux minimal. Lire les disques Windows en lecture seule, puis appliquer et vérifier le dernier delta sur la cible arrêtée. | Windows arrêté, Linux minimal actif |
 | **5. Basculer le service** | Démarrer la VM, contrôler Windows et les applications, puis déplacer le trafic. Vérifier une transaction représentative depuis le réseau client. | Source maintenue hors trafic et sans écritures applicatives |
 
 Les ensembles VSS regroupent les volumes nécessaires à un même point de capture. Lorsqu’une application répartit ses données et ses journaux sur plusieurs volumes, ils doivent figurer dans le même ensemble. La cohérence applicative dépend des writers VSS concernés et de leur état. La stratégie de capture doit préciser si un état cohérent après incident est acceptable ou si les writers sont requis. [Fonctionnement de VSS](https://learn.microsoft.com/en-us/windows-server/storage/file-server/volume-shadow-copy-service) · [Ensembles d’instantanés](https://learn.microsoft.com/en-us/windows/win32/vss/shadow-copies-and-shadow-copy-sets)
@@ -63,12 +63,12 @@ La réplication porte sur l’état persistant des disques. La VM de destination
 
 **La précopie déplace l’essentiel du travail avant la coupure.** L’enjeu est de réduire le temps de traitement du dernier delta et de préparer à l’avance tout ce qui peut retarder le redémarrage. Provisionner la VM, vérifier le firmware et le contrôleur de disque, préparer le réseau et tester le démarrage sur une copie isolée d’une génération validée. Garder l’image répliquée hors ligne pendant l’application des deltas.
 
-Le délai du delta final comprend la création de l’instantané, la recherche des différences, le transfert et leur application durable. Sans suivi des blocs modifiés (**CBT**, *Changed Block Tracking*), le premier moteur pourra comparer les empreintes de plages d’octets. Un cycle pourra donc relire une grande partie du volume pour n’envoyer que quelques blocs. Même sur un réseau rapide, le balayage final peut alors représenter une part importante de l’interruption. Le journal USN renseigne sur les changements de fichiers et un bitmap d’allocation indique quels blocs sont utilisés. La détection fiable des écritures de blocs exige une comparaison ou un mécanisme de suivi dédié.
+Pour la synchronisation finale, le **balayage RAW** reste le repli exact mais relit tout le périmètre. La R&D étudie maintenant une architecture sans pilote supplémentaire fondée sur VSS + ETW, avec Volsnap/libvshadow et USN V4 comme signaux expérimentaux complémentaires. Aucune piste n’est présumée exhaustive : une perte ou une ambiguïté invalide la génération. Le CBT fournisseur reste prioritaire en V2V lorsqu’il correspond exactement à la génération répliquée. [Plan R&D P2V/V2V](docs/windows-p2v-rd.md) · [Options de synchronisation](docs/architecture.md#options-pour-la-synchronisation-finale)
 
 | Mesure de laboratoire | Utilité |
 | --- | --- |
 | Octets lus, modifiés et transmis par cycle | Distinguer le coût de détection, le volume du delta et la charge réseau. |
-| Durée de création VSS, de lecture, de transfert et de validation côté cible | Estimer la durée de traitement du delta final et identifier le goulot d’étranglement. |
+| Durées VSS en précopie, puis arrêt de Windows, amorçage de Linux, lecture, transfert et vérification Proxmox en bascule | Identifier ce qui consomme le budget d’interruption. |
 | Âge de la dernière génération validée et taille des derniers deltas | Observer si la précopie rattrape la source sous une charge représentative. |
 | Durée de démarrage, de remise en réseau et des contrôles applicatifs | Estimer la part de la fenêtre consacrée à la remise en service. |
 | Heure de la dernière transaction réussie sur la source et de la première sur la cible | Mesurer l’interruption du point de vue des clients, au même point de contrôle. |
@@ -102,11 +102,11 @@ VSS capture des volumes. Une migration de disque système complet demande aussi 
 2. **Capture initiale et deltas.** Copier un instantané VSS vers une image RAW côté réception. Générer des écritures sur la source pendant la copie, capturer un second état et appliquer uniquement ses différences. Comparer l’image finale à l’instantané de référence, notamment pour les plages remises à zéro.
 3. **Reprise et intégrité.** Interrompre le transfert contrôlé en laboratoire. Vérifier que la reprise utilise le dernier point confirmé et que l’image finale est identique à celle obtenue sans interruption.
 4. **P2V système complet.** Préparer une VM amorçable, vérifier le démarrage sur un réseau isolé et répéter la bascule sous charge représentative. Mesurer le delta final, la remise en service et le retour arrière avant ouverture aux écritures.
-5. **Qualification.** Étendre les essais à Windows Server 2022, 2019 et 2016 après le pilote 2025. Évaluer ensuite un suivi plus fin des blocs si les mesures montrent que la lecture du delta final limite encore la bascule.
+5. **Qualification.** Mesurer la bascule sous Linux minimal par balayage RAW, puis comparer le suivi natif sur une source compatible. Étendre les essais à Windows Server 2022, 2019 et 2016 après le pilote 2025.
 
 Le cycle local a été vérifié sur un VHD NTFS jetable sous Windows Server 2025. Pour cette charge de test, quatre blocs de 1 Mio ont changé sur une image d’environ 496 Mio. L’image reconstruite a reproduit la seconde capture à l’octet près, et le fichier témoin a été relu après remontage en lecture seule. La qualification sous charge réelle reste à compléter. [Protocole d’essai du volume de données](docs/volume-copy.md) · [Résultats du laboratoire système](docs/system-disk.md#résultats-du-laboratoire-système)
 
-Le premier prototype repose sur VSS et la comparaison de blocs en espace utilisateur. UrBackup guide l’étude des images incrémentales et de la reprise, BackupZit celle du cycle de vie VSS, et DiskClone celle du partitionnement et de l’amorçage Windows. BSR et WinDRBD restent des pistes d’étude pour un futur suivi continu des écritures. Le choix d’un pilote est reporté aux résultats du prototype. [Étude des références](docs/references.md)
+Le premier prototype repose sur VSS et la comparaison de blocs en espace utilisateur. UrBackup guide l’étude des images incrémentales et de la reprise, BackupZit celle du cycle de vie VSS, et DiskClone celle du partitionnement et de l’amorçage Windows. Le chantier CBT pilote personnalisé est mis de côté au profit de l’étude des mécanismes existants décrits dans le [plan R&D P2V/V2V](docs/windows-p2v-rd.md). [Étude des références](docs/references.md)
 
 ## Installer, compiler et lancer le MVP
 
@@ -196,6 +196,55 @@ Get-Service MigrationAgent
 ```
 
 Une installation neuve exige toujours le fichier d’enrôlement fourni par le contrôleur.
+
+## Construire et installer les paquets
+
+### Paquet Windows
+
+Sur un poste de compilation Windows avec Go 1.25.x et Inno Setup 7, compiler l'agent et créer `MigrationAgent-Setup.exe` ainsi que son empreinte SHA-256 :
+
+```powershell
+powershell.exe -NoProfile -File .\scripts\build-windows-installer.ps1 -Version 0.0.3 -Go (Get-Command go.exe).Source -Iscc 'C:\Outils\Inno Setup 7\ISCC.exe'
+Get-Content .\bin\MigrationAgent-Setup.exe.sha256
+```
+
+Pour une installation neuve, fournir le fichier JSON d'enrôlement dans l'assistant, ou lancer en silencieux :
+
+```powershell
+Start-Process -Wait -Verb RunAs -FilePath .\bin\MigrationAgent-Setup.exe -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/SP-','/NORESTART','/EnrollmentFile="C:\Chemin\enrollment.json"'
+```
+
+Les mises à niveau conservent l'identité d'enrôlement et les journaux. Vérifier le service et consulter les journaux ici :
+
+```powershell
+Get-Service MigrationAgent
+Get-Content "$env:ProgramFiles\MigrationAgent\State\Logs\operations.log" -Tail 50
+Get-Content "$env:ProgramFiles\MigrationAgent\State\Logs\debug.jsonl" -Tail 50
+```
+
+Pour désinstaller, utiliser **Applications installées** ou l'assistant de désinstallation avec les droits administrateur. Le retrait arrête le service et libère les clichés VSS de l'agent; l'enrôlement local est révoqué puis supprimé. Les journaux Windows système et sécurité ne sont pas effacés.
+
+### Paquet Linux du contrôleur
+
+Compiler le contrôleur sur Linux et placer le binaire et le script d'installation dans le même répertoire. Fournir un certificat TLS et sa clé, une origine HTTPS accessible aux agents et, au premier démarrage, la configuration des hooks :
+
+```bash
+GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -buildvcs=false -o scripts/migrationcontroller ./cmd/migrationcontroller
+sudo MIGRATION_CONTROLLER_TLS_CERT=/etc/ssl/site/controller.crt \
+  MIGRATION_CONTROLLER_TLS_KEY=/etc/ssl/site/controller.key \
+  MIGRATION_CONTROLLER_AGENT_ORIGIN=https://migration.example.net:8443 \
+  MIGRATION_CONTROLLER_HOOKS_FILE=/etc/migrationcontroller/site-hooks.json \
+  bash scripts/install-controller.sh
+```
+
+Si aucun DSN PostgreSQL n'est fourni, le script configure une base PostgreSQL locale dédiée sur Debian ou Ubuntu. Les identifiants générés sont conservés dans `/etc/migrationcontroller/controller.env` et `/etc/migrationcontroller/local-db.password`, accessibles à root et au compte de service selon le besoin. Une nouvelle exécution installe le binaire à jour et redémarre le service en conservant la base, les jobs, les certificats, les hooks et les secrets existants.
+
+```bash
+sudo journalctl -u migrationcontroller.service --since today
+sudo systemctl status migrationcontroller.service
+```
+
+Le contrôleur écrit des événements structurés JSON sur stderr, recueillis par journald. Les erreurs d'installation donnent un code stable et un message opérateur; consulter `journalctl` pour le détail technique. Ne copier ni le fichier d'environnement, ni les journaux contenant des identifiants dans un ticket sans les expurger.
 
 ## Qualification ETW du suivi des écritures
 

@@ -47,16 +47,82 @@ Pour un candidat LVM, `gpt-apply-direct -expected-sha256 <empreinte>` exige que 
 
 Pour rejouer un delta depuis une référence donnée, ajouter `-expected-target-sha256 <empreinte-de-départ>`. Le contrôle mesure l’empreinte de la partition cible pendant la lecture préalable. Une empreinte différente renvoie le code 3 avant toute écriture.
 
+## Répéter le delta final depuis Linux
+
+Préparer la base RAW du disque entier pendant la précopie. Enregistrer son SHA-256 dans la génération vérifiée. Générer le manifeste pendant la précopie et conserver aussi le SHA-256 de ce manifeste dans les métadonnées de la génération.
+
+```bash
+./migrationagent gpt-block-manifest -base base.raw -base-sha256 "$BASE_SHA" -sector-size 512 -output base.blocks
+```
+
+Après retrait du trafic et arrêt propre de Windows, démarrer Linux depuis un média distinct. Identifier le disque source et ses secteurs logiques. Désactiver le montage automatique et présenter le disque entier en lecture seule au noyau. Pour une répétition sur images, remplacer `-source /dev/disk/by-id/…` par `-source-image final.raw`. Placer les sorties sur le stockage de travail.
+
+```bash
+./migrationagent gpt-delta-offline -source /dev/disk/by-id/… -sector-size 512 \
+    -base-sha256 "$BASE_SHA" -manifest base.blocks -manifest-sha256 "$MANIFEST_SHA" -output final.delta
+./migrationagent gpt-apply-offline -base base.raw -delta final.delta -sector-size 512 \
+    -expected-sha256 "$FINAL_SHA" -output candidate.raw
+```
+
+La commande vérifie l’identité GPT et la géométrie de la source. Le delta couvre le disque entier, y compris les GPT, les partitions hors NTFS et les espaces entre partitions. Comparer le SHA-256 de `candidate.raw` à `finalSha256` du rapport source. Pour mesurer le chemin de référence ou si le manifeste est indisponible, passer `-base base.raw` à la place des deux options de manifeste. Comparer `baseBytesRead`, `currentBytesRead`, `scanMilliseconds` et `elapsedMilliseconds` dans les deux rapports.
+
+Transférer le delta par le canal HTTPS existant et obtenir `FINAL_SHA` du rapport de la source par le canal de confiance du job. La commande `gpt-apply-offline` reconstruit un fichier candidat et vérifie les SHA-256 de la base et du résultat, l’identité du disque et les deux GPT avant publication. Son temps est rapporté séparément. Les commandes `gpt-apply` et `gpt-apply-direct` prennent des deltas de partition. Le raccordement de ce nouveau delta du disque entier au contrôleur et à l’adaptateur Proxmox reste à qualifier, ainsi que la lecture d’un périphérique réel après démarrage sous Linux.
+
+## Historique — interface expérimentale CBT Windows
+
+Cette procédure décrit l’interface et le banc du prototype `windows-storage-filter`; elle ne fait plus partie du plan d’implémentation actif. Le développement du pilote personnalisé est mis de côté. Pour la stratégie actuelle sans pilote supplémentaire, suivre [R&D — Migration Windows P2V/V2V](windows-p2v-rd.md), qui étudie VSS + ETW et impose une comparaison exhaustive des snapshots avant toute activation.
+
+La VM de laboratoire représente un serveur physique. Côté source, effectuer toutes les opérations depuis Windows puis depuis le média Linux de secours. Réserver un disque de test dédié pour les écritures de qualification. L’hyperviseur héberge la VM et fournit sa console. Il peut aussi présenter le média de démarrage.
+
+Le consommateur Go accepte un rapport expérimental `windows-storage-filter` avec le GUID GPT sous forme des 16 octets bruts de l’en-tête encodés en hexadécimal, la taille et les secteurs logiques du disque, le SHA-256 de la base et des pages contiguës couvrant le disque. Chaque page décrit ses plages modifiées. Le champ `windows` contient `baseCheckpoint`, `finalCheckpoint`, `continuous` et `cleanShutdown`. Le banc `rust-cbt-lab` compare une carte candidate aux différences de deux images temporaires, vérifie les omissions et peut émettre ce format avec `emit-map`. Le générateur écrit les pages en flux et refuse les cartes supérieures à la limite Go de 64 Mio. Il ne communique pas encore avec un pilote : les candidats et les assertions de continuité lui sont fournis par l’appelant. Il reste à établir une voie de pilote Rust pour Windows, son scellement après arrêt et sa qualification sur disque dédié. Pour le premier essai, utiliser un point de référence couvrant les octets du disque entier et conserver les écritures qui chevauchent le point de capture. Une base assemblée via VSS exige une vérification de l’équivalence de chaque région avec l’état de référence du suivi. Le prototype C/KMDF existant reste une référence de comportement. [Filtre CBT de laboratoire](../drivers/windows-cbt/README.md)
+
+Après arrêt propre de Windows, démarrer Linux depuis le média séparé et garder le disque en lecture seule. Exécuter d’abord `gpt-delta-offline` pour obtenir une empreinte finale indépendante. Puis comparer la carte du filtre à cette empreinte et contrôler le candidat côté réception.
+
+```bash
+./migrationagent gpt-delta-cbt -base base.raw -base-sha256 "$BASE_SHA" \
+    -source /dev/disk/by-id/… -base-checkpoint "$BASE_CHECKPOINT" \
+    -final-checkpoint "$FINAL_CHECKPOINT" -cbt-map final.cbt.json \
+    -cbt-map-sha256 "$MAP_SHA" -expected-source-sha256 "$FINAL_SHA" -output final.cbt.delta
+./migrationagent gpt-apply-offline -base base.raw -delta final.cbt.delta \
+    -expected-sha256 "$FINAL_SHA" -output candidate.raw
+```
+
+Ces exigences restent des critères de couverture pour toute carte candidate : écritures jusqu’à la fin de l’arrêt, opérations hors NTFS, zéros et commandes qui modifient le disque. Provoquer aussi pertes et interruptions; l’agent doit refuser la génération. Pendant la qualification, le SHA-256 indépendant nécessite un balayage intégral séparé. Le plan actif ne suppose plus qu’un filtre personnalisé fournira cette carte.
+
+## Qualifier le CBT VMware
+
+Utiliser deux snapshots du même disque VMware, avec CBT activé avant le premier point. Vérifier que la génération de base provient de l’export RAW du premier snapshot, puis consigner son SHA-256. Une base précopiée par VSS exige un contrôle d’égalité intégrale avec cet export avant de servir de référence CBT. Après l’arrêt propre de Windows, prendre le snapshot final et conserver la VM arrêtée. Identifier les snapshots par leur référence VMware et relever la clé du VMDK.
+
+Depuis une session PowerCLI connectée au vCenter avec vérification TLS, exporter la carte du disque. Le script appelle `QueryChangedDiskAreas` jusqu’à la fin du disque et vérifie les références, la filiation des snapshots, l’UUID et la capacité du VMDK. Conserver le SHA-256 du JSON imprimé par le script via le canal de confiance du job.
+
+```powershell
+.\scripts\export-vmware-cbt.ps1 -Server $vcenter -VM VirtualMachine-vm-42 -BaseSnapshot snapshot-10 -FinalSnapshot snapshot-11 -DiskKey 2000 -BaseSHA256 $baseSha -Output .\final.cbt.json
+```
+
+Pour la qualification, exporter la vue logique exacte du snapshot final en RAW, ou l’exposer au Linux de secours en bloc et en lecture seule. Récupérer l’identifiant du snapshot depuis la procédure d’export du disque. Calculer son empreinte par un balayage indépendant, puis comparer le delta CBT à la reconstruction complète.
+
+```bash
+FINAL_SHA=$(sha256sum final.raw | cut -d ' ' -f 1)
+./migrationagent gpt-delta-cbt -base base.raw -base-sha256 "$BASE_SHA" \
+    -source-image final.raw -final-snapshot snapshot-11 \
+    -cbt-map final.cbt.json -cbt-map-sha256 "$MAP_SHA" \
+    -expected-source-sha256 "$FINAL_SHA" -output final.cbt.delta
+./migrationagent gpt-apply-offline -base base.raw -delta final.cbt.delta \
+    -expected-sha256 "$FINAL_SHA" -output candidate.raw
+```
+
+Le compteur `currentBytesRead` mesure les lectures source pendant le calcul du delta. Le contrôle GPT préalable est effectué séparément. Le moteur arrondit les plages aux blocs de réplication de 1 Mio, relit toute la base et calcule le SHA-256 du disque reconstruit. Ne mesurer le gain de la lecture sélective qu’après qualification sur des modifications de données, des écritures de zéros et des changements hors NTFS. Une fois le chemin qualifié, sa fiabilité dépend de la continuité CBT et de la correspondance exacte des vues. Si la carte est indisponible, incomplète ou incompatible, revenir à `gpt-delta-offline`, ou arrêter la bascule si la fenêtre ne permet pas le balayage.
+
 ## Mesurer le balayage de référence du CBT
 
-Depuis PowerShell élevé, réserver un petit volume de données NTFS au laboratoire, par exemple un VHD monté sous `X:`. Choisir un répertoire de sortie existant sur un autre disque local et prévoir environ quatre fois la taille de la partition. Compiler l’agent à partir de la révision qui expose les compteurs de lecture.
+Depuis PowerShell élevé, réserver un petit volume de données NTFS au laboratoire, par exemple un VHD monté sous `X:`. Choisir un répertoire de sortie existant sur un autre disque local et prévoir au moins quatre fois la taille de la partition. Compiler l’agent à partir de la révision qui expose les compteurs de lecture.
 
 ```powershell
 go build -o .\bin\migrationagent.exe .\cmd\migrationagent
 .\scripts\measure-cbt-baseline.ps1 -Agent .\bin\migrationagent.exe -LabDrive X -OutputDirectory C:\lab\cbt
 ```
 
-Le scénario capture deux images RAW via VSS. Après la première capture, `usn-checkpoint` enregistre l’identité du volume, celle du journal NTFS et son curseur. Entre les captures, le script réécrit le même fichier témoin de 4 Mio avec des zéros et synchronise l’écriture; il relit ensuite le journal depuis le curseur. La commande refuse d’avancer si l’identité du volume ou du journal change, ou si l’USN enregistré a été tronqué. Elle restitue les références de fichiers et les raisons USN pour mesurer l’observation des écritures. Elle ne déduit pas encore les offsets physiques: un numéro de fichier USN ne suffit pas à localiser sûrement des blocs, en particulier pour les fichiers supprimés, clairsemés, compressés et les métadonnées NTFS. Le delta complet reste la référence. Le script reconstruit la seconde image, compare les SHA-256 et soumet à `compare-cbt` les blocs trouvés en comparant intégralement les deux RAW. Chaque essai conserve les images, le delta, le point de contrôle et, après validation, un `report.json` avec les compteurs de balayage, le rapport USN et la comparaison.
+Le scénario capture une base et une image courante via VSS après plusieurs mutations applicatives: écrasement de 4 Mio, extension de 1 Mio, troncature, suppression, changement d’horodatage, écriture dans un fichier clairsemé et dans un fichier NTFS compressé. Le point de contrôle USN est pris après préparation des témoins puis relu après les mutations. Le script tente d’associer les File IDs V2 actifs aux extents NTFS, arrondit les extents aux blocs de 1 Mio et compare ces candidats à la différence vraie calculée par lecture complète des deux RAW. Les suppressions, références impossibles à résoudre et enregistrements USN V3/V4 non pris en charge restent visibles dans `report.json`; ils rendent explicitement la qualification incomplète et font échouer le script après l’écriture du rapport. Une correspondance n’est acceptée que si toutes les références sont résolues et qu’aucun bloc modifié n’est manqué. Le delta complet reste la référence et la reconstruction est vérifiée par SHA-256. Une troisième capture sans mutation applicative mesure les changements d’arrière-plan de NTFS/VSS, avec un delta vérifié contre une comparaison RAW intégrale. Le rapport conserve les scénarios, les erreurs, les blocs candidats/manqués et les compteurs de lecture. L’essai lit plusieurs fois les images complètes; le temps n’est donc pas une mesure du futur gain CBT. Un résultat favorable ne suffit pas à faire des offsets USN/extents une source de production: la continuité du journal, l’identité du volume et la couverture des écritures hors fichiers restent à démontrer.
 
 `scanMilliseconds` mesure le balayage à partir des deux images RAW, avec le calcul des empreintes, la comparaison, la compression et l’écriture des blocs modifiés. Les captures VSS et la reconstruction sont réalisées séparément. Les deux RAW servent de référence pour vérifier la couverture d’un futur suivi des écritures, notamment les plages remises à zéro.
 

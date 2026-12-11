@@ -22,7 +22,10 @@ type Layout struct {
 	DiskBytes  int64       `json:"diskBytes"`
 	Partitions []Partition `json:"partitions"`
 	metadata   []region
+	diskGUID   [16]byte
 }
+
+func (layout Layout) DiskGUID() [16]byte { return layout.diskGUID }
 
 type Partition struct {
 	Number   int    `json:"number"`
@@ -92,7 +95,7 @@ func ReadLayout(disk Image, sector uint32) (Layout, error) {
 		return Layout{}, errors.New("GPT table overlaps the usable region")
 	}
 
-	layout := Layout{SectorSize: sector, DiskBytes: disk.Size(), Partitions: make([]Partition, 0)}
+	layout := Layout{SectorSize: sector, DiskBytes: disk.Size(), Partitions: make([]Partition, 0), diskGUID: primary.guid}
 	layout.metadata = []region{
 		{offset: 0, size: 2 * int64(sector)},
 		{offset: int64(primary.tableAt) * int64(sector), size: int64(tableSectors) * int64(sector)},

@@ -27,10 +27,15 @@ func runCopy(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	var volume, current, delta *string
 	var candidateOffsets *string
 	var completeNTFSTail *bool
+	var labWholeDisk *bool
+	var labAllocationBitmap *bool
+	var fileID *uint64
 	switch command {
 	case "capture":
 		volume = flags.String("volume", "", "NTFS data drive letter")
 		completeNTFSTail = flags.Bool("complete-ntfs-tail", false, "complete a verified GPT NTFS partition tail using its reference")
+		labWholeDisk = flags.Bool("lab-whole-disk", false, "experimental non-system GPT lab disk: NTFS from VSS, all other sectors from a pinned physical reader")
+		labAllocationBitmap = flags.Bool("lab-allocation-bitmap", false, "read NTFS allocation bitmap from the same VSS snapshot during lab whole-disk capture")
 	case "delta":
 		current = flags.String("current", "", "current RAW image")
 	case "apply":
@@ -40,31 +45,78 @@ func runCopy(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		candidateOffsets = flags.String("offsets", "", "comma-separated candidate block offsets")
 	case "usn-checkpoint":
 		volume = flags.String("volume", "", "NTFS drive letter")
+	case "file-extents":
+		volume = flags.String("volume", "", "NTFS drive letter")
+		fileID = flags.Uint64("file-id", 0, "64-bit NTFS file reference from the USN report")
 	}
 	var checkpointPath *string
-	if command == "usn-checkpoint" { checkpointPath = flags.String("checkpoint", "", "checkpoint JSON path") }
+	if command == "usn-checkpoint" {
+		checkpointPath = flags.String("checkpoint", "", "checkpoint JSON path")
+	}
 	if err := flags.Parse(args[1:]); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
 		}
 		return 2
 	}
-	if flags.NArg() != 0 || (candidateOffsets == nil && checkpointPath == nil && *output == "") || (volume != nil && *volume == "") ||
+	if flags.NArg() != 0 || (candidateOffsets == nil && checkpointPath == nil && fileID == nil && *output == "") || (volume != nil && *volume == "") ||
 		(checkpointPath != nil && (*checkpointPath == "" || *volume == "")) ||
+		(fileID != nil && (*volume == "" || *fileID == 0)) ||
 		(completeNTFSTail != nil && *completeNTFSTail && *base == "") ||
 		(current != nil && (*current == "" || *base == "")) || (delta != nil && (*delta == "" || *base == "")) ||
 		(candidateOffsets != nil && (*current == "" || *base == "")) {
 		flags.Usage()
 		return 2
 	}
+	if fileID != nil {
+		report, err := replication.ReadNTFSFileExtents(ctx, *volume, *fileID)
+		if err != nil {
+			fmt.Fprintln(stderr, "migrationagent:", err)
+			return 1
+		}
+		if err := json.NewEncoder(stdout).Encode(report); err != nil {
+			fmt.Fprintln(stderr, "migrationagent:", err)
+			return 1
+		}
+		return 0
+	}
+	if labWholeDisk != nil && *labWholeDisk {
+		if *base != "" || *completeNTFSTail {
+			fmt.Fprintln(stderr, "migrationagent: lab whole-disk capture requires a new base without tail replacement")
+			return 2
+		}
+		if err := captureLabWholeDisk(ctx, *volume, *output, *labAllocationBitmap, stdout, stderr); err != nil {
+			fmt.Fprintln(stderr, "migrationagent:", err)
+			return 1
+		}
+		return 0
+	}
+	if labAllocationBitmap != nil && *labAllocationBitmap {
+		fmt.Fprintln(stderr, "migrationagent: lab allocation bitmap requires lab whole-disk capture")
+		return 2
+	}
 	if checkpointPath != nil {
 		var previous *replication.USNCheckpoint
 		loaded, err := replication.LoadUSNCheckpoint(*checkpointPath)
-		if err == nil { previous = &loaded } else if !errors.Is(err, os.ErrNotExist) { fmt.Fprintln(stderr, "migrationagent:", err); return 2 }
+		if err == nil {
+			previous = &loaded
+		} else if !errors.Is(err, os.ErrNotExist) {
+			fmt.Fprintln(stderr, "migrationagent:", err)
+			return 2
+		}
 		report, err := replication.ReadNTFSJournal(ctx, *volume, previous, 0)
-		if err != nil { fmt.Fprintln(stderr, "migrationagent:", err); return 1 }
-		if err = replication.SaveUSNCheckpoint(*checkpointPath, report.Checkpoint); err != nil { fmt.Fprintln(stderr, "migrationagent:", err); return 1 }
-		if err = json.NewEncoder(stdout).Encode(report); err != nil { fmt.Fprintln(stderr, "migrationagent:", err); return 1 }
+		if err != nil {
+			fmt.Fprintln(stderr, "migrationagent:", err)
+			return 1
+		}
+		if err = replication.SaveUSNCheckpoint(*checkpointPath, report.Checkpoint); err != nil {
+			fmt.Fprintln(stderr, "migrationagent:", err)
+			return 1
+		}
+		if err = json.NewEncoder(stdout).Encode(report); err != nil {
+			fmt.Fprintln(stderr, "migrationagent:", err)
+			return 1
+		}
 		return 0
 	}
 	if candidateOffsets != nil {
@@ -116,9 +168,11 @@ func runCopy(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 
 	var stats replication.DeltaStats
 	var partitionTailBytes int64
+	var snapshotID string
 	err := publishFile(*output, func(file *os.File) error {
 		if volume != nil && *base == "" {
-			return withSnapshot(ctx, vss.NewLocalProvider(stderr), volumePath, func(source blockreader.Reader) error {
+			return withSnapshotDetails(ctx, vss.NewLocalProvider(stderr), volumePath, func(snapshot vss.Snapshot, source blockreader.Reader) error {
+				snapshotID = snapshot.ID
 				stats.Size = source.Size()
 				return replication.Copy(ctx, file, source)
 			})
@@ -167,8 +221,9 @@ func runCopy(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 
 	result := struct {
 		replication.DeltaStats
-		PartitionTailBytes int64 `json:"partitionTailBytes,omitempty"`
-	}{stats, partitionTailBytes}
+		PartitionTailBytes int64  `json:"partitionTailBytes,omitempty"`
+		SnapshotID         string `json:"snapshotId,omitempty"`
+	}{stats, partitionTailBytes, snapshotID}
 	if err := json.NewEncoder(stdout).Encode(result); err != nil {
 		fmt.Fprintln(stderr, "migrationagent:", err)
 		return 1
@@ -193,18 +248,28 @@ func parseCandidateOffsets(value string) ([]int64, error) {
 }
 
 func withSnapshot(ctx context.Context, provider vss.Provider, volume string, process func(blockreader.Reader) error) (err error) {
+	return withSnapshotDetails(ctx, provider, volume, func(_ vss.Snapshot, reader blockreader.Reader) error {
+		return process(reader)
+	})
+}
+
+func withSnapshotDetails(ctx context.Context, provider vss.Provider, volume string, process func(vss.Snapshot, blockreader.Reader) error) (err error) {
 	set, err := provider.CreateSet(ctx, []string{volume})
 	if err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, set.Close()) }()
 
-	reader, err := blockreader.NewSnapshotOpener().Open(ctx, set.Snapshots()[0].DevicePath)
+	snapshots := set.Snapshots()
+	if len(snapshots) != 1 {
+		return errors.New("VSS provider returned an unexpected snapshot count")
+	}
+	reader, err := blockreader.NewSnapshotOpener().Open(ctx, snapshots[0].DevicePath)
 	if err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, reader.Close()) }()
-	return process(reader)
+	return process(snapshots[0], reader)
 }
 
 type localImage struct {

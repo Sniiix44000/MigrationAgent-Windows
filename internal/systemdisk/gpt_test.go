@@ -6,12 +6,15 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"hash/crc32"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"migrationagent-windows/internal/replication"
 )
 
 func TestAssembleGPTReplacesOnlyWindowsVolume(t *testing.T) {
@@ -190,6 +193,63 @@ func (target partialWriteTarget) WriteAt(data []byte, offset int64) (int, error)
 		return n, err
 	}
 	return n, io.ErrShortWrite
+}
+
+func TestOfflineWholeDiskDelta(t *testing.T) {
+	const sector = 4096
+	baseData := fixture(t, sector)
+	base := bytes.NewReader(baseData)
+	baseHash := sha256.Sum256(baseData)
+	layout, err := ReadLayout(base, sector)
+	if err != nil {
+		t.Fatal(err)
+	}
+	finalData := bytes.Clone(baseData)
+	finalData[layout.Partitions[0].Offset+sector] ^= 0x55 // EFI data
+	finalData[3*sector] ^= 0x55                           // outside all partitions
+	final := bytes.NewReader(finalData)
+	disk := replication.ManifestDisk{GUID: layout.DiskGUID(), SectorSize: sector}
+	var manifest bytes.Buffer
+	manifestHash, err := replication.WriteBlockManifest(t.Context(), &manifest, base, baseHash, disk)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	reference := newOutput(t, "reference.delta")
+	full, err := replication.DeltaVerifiedBase(t.Context(), reference, base, final, baseHash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fast := newOutput(t, "manifest.delta")
+	indexed, err := replication.DeltaFromManifest(t.Context(), fast, final, bytes.NewReader(manifest.Bytes()), baseHash, manifestHash, disk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if full.BaseBytesRead != base.Size() || indexed.BaseBytesRead != 0 || indexed.CurrentBytesRead != final.Size() ||
+		full.FinalSHA256 != indexed.FinalSHA256 || indexed.FinalSHA256 != fmt.Sprintf("%x", sha256.Sum256(finalData)) {
+		t.Fatalf("unexpected delta results: %+v, %+v", full, indexed)
+	}
+	var restored bytes.Buffer
+	if _, err := fast.Seek(0, io.SeekStart); err != nil {
+		t.Fatal(err)
+	}
+	if err := replication.Apply(t.Context(), &restored, base, fast); err != nil || !bytes.Equal(restored.Bytes(), finalData) {
+		t.Fatalf("whole disk reconstruction failed: %v", err)
+	}
+	corrupt := bytes.Clone(manifest.Bytes())
+	corrupt[len(corrupt)-1] ^= 1
+	if _, err := replication.DeltaFromManifest(t.Context(), newOutput(t, "corrupt.delta"), final, bytes.NewReader(corrupt), baseHash, manifestHash, disk); err == nil {
+		t.Fatal("accepted a corrupt manifest")
+	}
+	disk.GUID[0] ^= 1
+	if _, err := replication.DeltaFromManifest(t.Context(), newOutput(t, "other.delta"), final, bytes.NewReader(manifest.Bytes()), baseHash, manifestHash, disk); err == nil {
+		t.Fatal("accepted a different GPT disk")
+	}
+	invalidBaseHash := baseHash
+	invalidBaseHash[0] ^= 1
+	if _, err := replication.DeltaVerifiedBase(t.Context(), newOutput(t, "wrong-base.delta"), base, final, invalidBaseHash); err == nil {
+		t.Fatal("accepted a base that differs from the verified generation")
+	}
 }
 
 func TestReadLayoutRejectsDamagedBackupGPT(t *testing.T) {

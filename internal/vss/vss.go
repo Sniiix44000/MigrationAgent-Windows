@@ -17,6 +17,7 @@ type SnapshotSet interface {
 }
 
 type Snapshot struct {
+	ID         string
 	VolumePath string
 	DevicePath string
 }

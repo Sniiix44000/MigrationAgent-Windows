@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -35,16 +36,23 @@ type DeltaStats struct {
 	ScanMilliseconds int64 `json:"scanMilliseconds"`
 }
 
+type VerifiedDelta struct {
+	DeltaStats
+	FinalSHA256 string `json:"finalSha256"`
+}
+
 type CBTStats struct {
-	Size             int64 `json:"size"`
-	CandidateBlocks  int64 `json:"candidateBlocks"`
-	ActualBlocks     int64 `json:"actualBlocks"`
-	MatchedBlocks    int64 `json:"matchedBlocks"`
-	MissedBlocks     int64 `json:"missedBlocks"`
-	FalsePositive    int64 `json:"falsePositiveBlocks"`
-	BaseBytesRead    int64 `json:"baseBytesRead"`
-	CurrentBytesRead int64 `json:"currentBytesRead"`
-	Matched          bool  `json:"matched"`
+	Size                   int64   `json:"size"`
+	CandidateBlocks        int64   `json:"candidateBlocks"`
+	ActualBlocks           int64   `json:"actualBlocks"`
+	MatchedBlocks          int64   `json:"matchedBlocks"`
+	MissedBlocks           int64   `json:"missedBlocks"`
+	MissedBlockOffsets     []int64 `json:"missedBlockOffsets,omitempty"`
+	MissedOffsetsTruncated bool    `json:"missedBlockOffsetsTruncated,omitempty"`
+	FalsePositive          int64   `json:"falsePositiveBlocks"`
+	BaseBytesRead          int64   `json:"baseBytesRead"`
+	CurrentBytesRead       int64   `json:"currentBytesRead"`
+	Matched                bool    `json:"matched"`
 }
 
 // CompareChangedBlocks checks whether candidate block offsets cover every
@@ -87,6 +95,13 @@ func CompareChangedBlocks(ctx context.Context, base, current Image, candidates [
 			stats.MatchedBlocks++
 		} else {
 			stats.MissedBlocks++
+			// Bound diagnostic memory independently of disk size while retaining
+			// the full missed count. Offsets are relative to the compared images.
+			if len(stats.MissedBlockOffsets) < 1024 {
+				stats.MissedBlockOffsets = append(stats.MissedBlockOffsets, offset)
+			} else {
+				stats.MissedOffsetsTruncated = true
+			}
 		}
 		return nil
 	})
@@ -115,34 +130,62 @@ func Copy(ctx context.Context, dst io.Writer, src Image) error {
 }
 
 func Delta(ctx context.Context, dst io.WriteSeeker, base, current Image) (DeltaStats, error) {
+	result, err := delta(ctx, dst, base, current, nil)
+	return result.DeltaStats, err
+}
+
+// DeltaVerifiedBase checks the trusted generation hash during the scan.
+// The caller must discard the output if verification fails.
+func DeltaVerifiedBase(ctx context.Context, dst io.WriteSeeker, base, current Image, expected [sha256.Size]byte) (VerifiedDelta, error) {
+	return delta(ctx, dst, base, current, &expected)
+}
+
+func delta(ctx context.Context, dst io.WriteSeeker, base, current Image, expected *[sha256.Size]byte) (VerifiedDelta, error) {
 	size := base.Size()
 	if size <= 0 || size != current.Size() {
-		return DeltaStats{}, errors.New("base and current images must have the same positive size")
+		return VerifiedDelta{}, errors.New("base and current images must have the same positive size")
 	}
+	baseHash := sha256.New()
+	baseData := make([]byte, blockSize)
+	return writeDelta(ctx, dst, current, func(offset int64, revised []byte) (bool, error) {
+		original := baseData[:len(revised)]
+		if err := readBlock(base, original, offset); err != nil {
+			return false, err
+		}
+		baseHash.Write(original)
+		return !bytes.Equal(original, revised), nil
+	}, func() ([sha256.Size]byte, error) {
+		digest := [sha256.Size]byte(baseHash.Sum(nil))
+		if expected != nil && digest != *expected {
+			return digest, errors.New("base image SHA-256 does not match the verified generation")
+		}
+		return digest, nil
+	}, size)
+}
+
+func writeDelta(ctx context.Context, dst io.WriteSeeker, current Image, changed func(int64, []byte) (bool, error), baseDigest func() ([sha256.Size]byte, error), baseBytes int64) (VerifiedDelta, error) {
+	size := current.Size()
 	header := deltaHeader{Magic: deltaMagicV2, Size: size}
 	if err := binary.Write(dst, binary.LittleEndian, header); err != nil {
-		return DeltaStats{}, err
+		return VerifiedDelta{}, err
 	}
 
-	stats := DeltaStats{Size: size, StoredBytes: int64(binary.Size(header))}
+	stats := DeltaStats{Size: size, StoredBytes: int64(binary.Size(header)), BaseBytesRead: baseBytes}
 	var compressed bytes.Buffer
 	encoder, err := gzip.NewWriterLevel(&compressed, gzip.BestSpeed)
 	if err != nil {
-		return DeltaStats{}, err
+		return VerifiedDelta{}, err
 	}
-	baseHash, finalHash := sha256.New(), sha256.New()
-	currentData := make([]byte, blockSize)
+	finalHash := sha256.New()
 	scanStarted := time.Now()
-	err = scan(ctx, base, func(offset int64, original []byte) error {
-		revised := currentData[:len(original)]
-		if err := readBlock(current, revised, offset); err != nil {
+	err = scan(ctx, current, func(offset int64, revised []byte) error {
+		different, err := changed(offset, revised)
+		if err != nil {
 			return err
 		}
-		stats.BaseBytesRead += int64(len(original))
 		stats.CurrentBytesRead += int64(len(revised))
-		baseHash.Write(original)
 		finalHash.Write(revised)
-		if bytes.Equal(original, revised) {
+		if !different {
 			return nil
 		}
 		if err := binary.Write(dst, binary.LittleEndian, offset); err != nil {
@@ -173,16 +216,22 @@ func Delta(ctx context.Context, dst io.WriteSeeker, base, current Image) (DeltaS
 		return nil
 	})
 	if err != nil {
-		return DeltaStats{}, err
+		return VerifiedDelta{}, err
 	}
 	stats.ScanMilliseconds = time.Since(scanStarted).Milliseconds()
 
-	copy(header.Base[:], baseHash.Sum(nil))
+	header.Base, err = baseDigest()
+	if err != nil {
+		return VerifiedDelta{}, err
+	}
 	copy(header.Final[:], finalHash.Sum(nil))
 	if _, err := dst.Seek(0, io.SeekStart); err != nil {
-		return DeltaStats{}, err
+		return VerifiedDelta{}, err
 	}
-	return stats, binary.Write(dst, binary.LittleEndian, header)
+	if err := binary.Write(dst, binary.LittleEndian, header); err != nil {
+		return VerifiedDelta{}, err
+	}
+	return VerifiedDelta{DeltaStats: stats, FinalSHA256: hex.EncodeToString(header.Final[:])}, nil
 }
 
 func Apply(ctx context.Context, dst io.Writer, base Image, delta io.Reader) error {

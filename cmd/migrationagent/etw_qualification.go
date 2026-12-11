@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -23,24 +22,28 @@ import (
 // etwQualificationMap is deliberately only an interchange format. A collector
 // must not claim completeness unless it can establish all these fields.
 type etwQualificationMap struct {
-	Version               int             `json:"version"`
-	Provider              string          `json:"provider"`
-	DiskID                string          `json:"diskId"`
-	BaseSnapshot          string          `json:"baseSnapshot"`
-	FinalSnapshot         string          `json:"finalSnapshot"`
-	StartUTC              string          `json:"startUtc"`
-	EndUTC                string          `json:"endUtc"`
-	EventsLost            uint64          `json:"eventsLost"`
-	BuffersLost           uint64          `json:"buffersLost"`
-	LossCountersAvailable bool            `json:"lossCountersAvailable"`
-	IdentityVerified      bool            `json:"identityVerified"`
-	Complete              bool            `json:"complete"`
-	BlockSize             int64           `json:"blockSize"`
-	DiskSize              int64           `json:"diskSize"`
-	Writes                []etwBlockRange `json:"writes"`
-	TraceSHA256           string          `json:"traceSha256,omitempty"`
-	EventsSeen            uint64          `json:"eventsSeen,omitempty"`
-	IgnoredEvents         uint64          `json:"ignoredEvents,omitempty"`
+	Version               int               `json:"version"`
+	Provider              string            `json:"provider"`
+	DiskID                string            `json:"diskId"`
+	DiskNumber            *uint32           `json:"diskNumber,omitempty"`
+	ComputerName          string            `json:"computerName,omitempty"`
+	BaseSnapshot          string            `json:"baseSnapshot"`
+	FinalSnapshot         string            `json:"finalSnapshot"`
+	StartUTC              string            `json:"startUtc"`
+	EndUTC                string            `json:"endUtc"`
+	EventsLost            uint64            `json:"eventsLost"`
+	BuffersLost           uint64            `json:"buffersLost"`
+	LossCountersAvailable bool              `json:"lossCountersAvailable"`
+	IdentityVerified      bool              `json:"identityVerified"`
+	Complete              bool              `json:"complete"`
+	BlockSize             int64             `json:"blockSize"`
+	DiskSize              int64             `json:"diskSize"`
+	Writes                []etwBlockRange   `json:"writes"`
+	TraceSHA256           string            `json:"traceSha256,omitempty"`
+	EventsSeen            uint64            `json:"eventsSeen,omitempty"`
+	IgnoredEvents         uint64            `json:"ignoredEvents,omitempty"`
+	TraceHeader           *etwTraceMetadata `json:"traceHeader,omitempty"`
+	EventTimeSource       string            `json:"eventTimeSource,omitempty"`
 }
 
 type etwBlockRange struct {
@@ -53,6 +56,7 @@ type etwDiskManifest struct {
 	DiskNumber    uint32 `json:"diskNumber"`
 	DiskSize      int64  `json:"diskSize"`
 	SectorSize    uint32 `json:"sectorSize"`
+	ComputerName  string `json:"computerName,omitempty"`
 	BaseSnapshot  string `json:"baseSnapshot"`
 	FinalSnapshot string `json:"finalSnapshot"`
 }
@@ -78,11 +82,22 @@ type tracerptEvent struct {
 }
 
 type etwQualificationReport struct {
-	MapSHA256 string               `json:"mapSha256"`
-	Map       etwQualificationMap  `json:"map"`
-	Result    replication.CBTStats `json:"comparison"`
-	Qualified bool                 `json:"qualified"`
-	Reason    string               `json:"reason,omitempty"`
+	MapSHA256             string                   `json:"mapSha256"`
+	Map                   etwQualificationMap      `json:"map"`
+	Result                replication.CBTStats     `json:"comparison"`
+	Qualified             bool                     `json:"qualified"`
+	LabMatch              *bool                    `json:"labMatch,omitempty"`
+	Scope                 string                   `json:"comparisonScope,omitempty"`
+	Reason                string                   `json:"reason,omitempty"`
+	QualificationBlockers []string                 `json:"qualificationBlockers,omitempty"`
+	Geometry              *etwComparisonGeometry   `json:"comparisonGeometry,omitempty"`
+	CaptureEvidence       *etwCaptureAssessment    `json:"captureEvidence,omitempty"`
+	AllocationChanges     *etwAllocationAssessment `json:"allocationChanges,omitempty"`
+}
+
+type etwComparisonGeometry struct {
+	DiskOffset int64 `json:"diskOffset"`
+	Size       int64 `json:"size"`
 }
 
 func runETWQualification(ctx context.Context, args []string, stdout, stderr io.Writer) int {
@@ -98,21 +113,35 @@ func runETWQualification(ctx context.Context, args []string, stdout, stderr io.W
 	manifestPath := flags.String("manifest", "", "JSON with verified disk and snapshot identities")
 	mapOutput := flags.String("map-output", "", "write normalized candidate map here")
 	probeReport := flags.String("probe-report", "", "correlate lab writes using the collector's report.json and adjacent kernel-disk-writes.xml")
+	labCompare := flags.Bool("lab-compare", false, "measure candidate coverage against RAW images without qualifying the map for CBT")
+	partitionOffset := flags.Int64("partition-offset", -1, "disk-relative partition start for a lab-only volume comparison")
+	partitionSize := flags.Int64("partition-size", 0, "partition image size for a lab-only volume comparison")
+	captureEvidence := flags.String("capture-evidence", "", "validate collector evidence in a lab comparison; does not qualify CBT")
+	baseAllocation := flags.String("base-allocation-map", "", "base snapshot NTFS allocation bitmap, lab comparison only")
+	currentAllocation := flags.String("current-allocation-map", "", "final snapshot NTFS allocation bitmap, lab comparison only")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
 		}
 		return 2
 	}
+	if *captureEvidence != "" && (!*labCompare || *etlPath != "" || *probeReport != "") {
+		fmt.Fprintln(stderr, "migrationagent: capture evidence requires a lab comparison")
+		return 2
+	}
+	if (*baseAllocation != "" || *currentAllocation != "") && (!*labCompare || *baseAllocation == "" || *currentAllocation == "" || *etlPath != "" || *probeReport != "") {
+		fmt.Fprintln(stderr, "migrationagent: both allocation maps require a lab comparison")
+		return 2
+	}
 	if *probeReport != "" {
-		if flags.NArg() != 0 || *etlPath != "" || *manifestPath != "" || *mapOutput != "" || *mapPath != "" || *basePath != "" || *currentPath != "" || *diskID != "" || *baseSnapshot != "" || *finalSnapshot != "" {
+		if *labCompare || *partitionOffset != -1 || *partitionSize != 0 || flags.NArg() != 0 || *etlPath != "" || *manifestPath != "" || *mapOutput != "" || *mapPath != "" || *basePath != "" || *currentPath != "" || *diskID != "" || *baseSnapshot != "" || *finalSnapshot != "" {
 			flags.Usage()
 			return 2
 		}
 		return runETWProbe(ctx, *probeReport, stdout, stderr)
 	}
 	if *etlPath != "" {
-		if flags.NArg() != 0 || *manifestPath == "" || *mapOutput == "" || *baseSnapshot != "" || *finalSnapshot != "" {
+		if *labCompare || *partitionOffset != -1 || *partitionSize != 0 || flags.NArg() != 0 || *manifestPath == "" || *mapOutput == "" || *baseSnapshot != "" || *finalSnapshot != "" {
 			flags.Usage()
 			return 2
 		}
@@ -128,6 +157,11 @@ func runETWQualification(ctx context.Context, args []string, stdout, stderr io.W
 	}
 	if flags.NArg() != 0 || *basePath == "" || *currentPath == "" || *mapPath == "" || *diskID == "" || *baseSnapshot == "" || *finalSnapshot == "" || *baseSnapshot == *finalSnapshot {
 		flags.Usage()
+		return 2
+	}
+	partitionCompare := *partitionOffset != -1 || *partitionSize != 0
+	if partitionCompare && (!*labCompare || *partitionOffset < 0 || *partitionSize <= 0) {
+		fmt.Fprintln(stderr, "migrationagent: partition offset and size require -lab-compare")
 		return 2
 	}
 	data, err := os.ReadFile(*mapPath)
@@ -148,7 +182,44 @@ func runETWQualification(ctx context.Context, args []string, stdout, stderr io.W
 		return 1
 	}
 	report := etwQualificationReport{MapSHA256: fmt.Sprintf("%x", sha256.Sum256(data)), Map: m}
+	if *labCompare {
+		report.Scope = "disk"
+		report.Geometry = &etwComparisonGeometry{Size: m.DiskSize}
+		report.QualificationBlockers = etwQualificationBlockers(m)
+		if partitionCompare {
+			report.Scope = "partition"
+			report.Geometry = &etwComparisonGeometry{DiskOffset: *partitionOffset, Size: *partitionSize}
+			report.QualificationBlockers = append(report.QualificationBlockers, "partition comparison does not cover the whole disk")
+		}
+	}
 	reason := validateETWMap(m, *diskID, *baseSnapshot, *finalSnapshot)
+	if *labCompare {
+		reason = validateETWMapStructure(m, *diskID, *baseSnapshot, *finalSnapshot)
+	}
+	if reason == "" && *captureEvidence != "" {
+		assessment, evidenceErr := assessETWCaptureEvidence(*captureEvidence, m, *report.Geometry)
+		report.CaptureEvidence = &assessment
+		if evidenceErr != nil {
+			reason = "capture evidence: " + evidenceErr.Error()
+		} else if assessment.ContinuousIdentity {
+			// The candidate map remains byte-for-byte attributable to MapSHA256.
+			// Only the separate observed guarantee changes the lab blockers.
+			observed := m
+			observed.IdentityVerified = true
+			report.QualificationBlockers = etwQualificationBlockers(observed)
+			if partitionCompare {
+				report.QualificationBlockers = append(report.QualificationBlockers, "partition comparison does not cover the whole disk")
+			}
+		}
+	}
+	var allocationOffsets []int64
+	if reason == "" && *baseAllocation != "" {
+		var allocationErr error
+		allocationOffsets, report.AllocationChanges, allocationErr = collectETWAllocationCandidates(*baseAllocation, *currentAllocation, m, *report.Geometry, partitionCompare)
+		if allocationErr != nil {
+			reason = "allocation bitmap: " + allocationErr.Error()
+		}
+	}
 	if reason != "" {
 		report.Reason = reason
 	} else {
@@ -162,13 +233,37 @@ func runETWQualification(ctx context.Context, args []string, stdout, stderr io.W
 				for i, r := range m.Writes {
 					offsets[i] = r.Offset
 				}
-				report.Result, e = replication.CompareChangedBlocks(ctx, base, current, offsets)
+				imageSize := m.DiskSize
+				if partitionCompare {
+					imageSize = *partitionSize
+					offsets, e = projectETWCandidatesToPartition(m, *partitionOffset, *partitionSize)
+				}
+				if e == nil && report.AllocationChanges != nil {
+					report.AllocationChanges.ETWCandidateBlocks = len(offsets)
+					offsets = mergeETWCandidateOffsets(offsets, allocationOffsets)
+					report.AllocationChanges.CombinedCandidateBlocks = len(offsets)
+				}
+				if e != nil {
+					// Preserve the geometry error instead of comparing an incomplete map.
+				} else if base.Size() != imageSize || current.Size() != imageSize {
+					e = errors.New("RAW image sizes do not match ETW map geometry")
+				} else {
+					report.Result, e = replication.CompareChangedBlocks(ctx, base, current, offsets)
+				}
 			} else {
 				e = openErr
 			}
 		}
 		if e != nil {
 			report.Reason = e.Error()
+		} else if *labCompare {
+			matched := report.Result.ActualBlocks > 0 && report.Result.MissedBlocks == 0
+			report.LabMatch = &matched
+			if report.Result.ActualBlocks == 0 {
+				report.Reason = "RAW comparison contains no changed blocks"
+			} else if !matched {
+				report.Reason = "candidate set missed one or more blocks in the full RAW comparison"
+			}
 		} else {
 			report.Qualified = report.Result.Matched && report.Result.MissedBlocks == 0
 			if !report.Qualified {
@@ -180,10 +275,45 @@ func runETWQualification(ctx context.Context, args []string, stdout, stderr io.W
 		fmt.Fprintln(stderr, "migrationagent:", err)
 		return 1
 	}
-	if !report.Qualified {
+	if !report.Qualified && (report.LabMatch == nil || !*report.LabMatch) {
 		return 1
 	}
 	return 0
+}
+
+// projectETWCandidatesToPartition maps physical candidate blocks to a volume
+// image. A physical block straddling a partition-relative block boundary must
+// mark both; this path is only a lab comparison, never CBT qualification.
+func projectETWCandidatesToPartition(m etwQualificationMap, offset, size int64) ([]int64, error) {
+	if offset < 0 || size <= 0 || offset > m.DiskSize || size > m.DiskSize-offset || m.BlockSize != 1<<20 {
+		return nil, errors.New("partition lies outside ETW disk geometry")
+	}
+	end := offset + size
+	var result []int64
+	for _, r := range m.Writes {
+		start := r.Offset
+		stop := r.Offset + r.Length
+		if start < offset {
+			start = offset
+		}
+		if stop > end {
+			stop = end
+		}
+		if start >= stop {
+			continue
+		}
+		first := (start - offset) / m.BlockSize * m.BlockSize
+		last := (stop - 1 - offset) / m.BlockSize * m.BlockSize
+		for block := first; ; block += m.BlockSize {
+			if len(result) == 0 || result[len(result)-1] != block {
+				result = append(result, block)
+			}
+			if block == last {
+				break
+			}
+		}
+	}
+	return result, nil
 }
 
 func buildETWMap(ctx context.Context, etlPath, manifestPath, outputPath string) error {
@@ -207,9 +337,6 @@ func buildETWMap(ctx context.Context, etlPath, manifestPath, outputPath string) 
 	if manifest.DiskID == "" || manifest.DiskSize <= 0 || (manifest.SectorSize != 512 && manifest.SectorSize != 4096) || manifest.BaseSnapshot == "" || manifest.FinalSnapshot == "" || manifest.BaseSnapshot == manifest.FinalSnapshot {
 		return errors.New("manifest must identify disk geometry and two distinct VSS generations")
 	}
-	if _, err := exec.LookPath("tracerpt.exe"); err != nil {
-		return errors.New("tracerpt.exe is required to decode ETL traces")
-	}
 	trace, err := os.Open(etlPath)
 	if err != nil {
 		return err
@@ -221,15 +348,21 @@ func buildETWMap(ctx context.Context, etlPath, manifestPath, outputPath string) 
 	}
 	traceHash := fmt.Sprintf("%x", h.Sum(nil))
 	trace.Close()
+	metadata, err := readETWTraceMetadata(etlPath)
+	if err != nil {
+		return fmt.Errorf("read finalized ETL header: %w", err)
+	}
+	if err := validateETWTraceMetadata(metadata); err != nil {
+		return err
+	}
 	work, err := os.MkdirTemp("", "migrationagent-etw-")
 	if err != nil {
 		return err
 	}
 	defer os.RemoveAll(work)
 	xmlPath := filepath.Join(work, "trace.xml")
-	cmd := exec.CommandContext(ctx, "tracerpt.exe", etlPath, "-of", "XML", "-o", xmlPath, "-y")
-	if output, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("tracerpt ETL export failed: %w: %s", err, strings.TrimSpace(string(output)))
+	if err := exportETWEvents(ctx, etlPath, xmlPath); err != nil {
+		return err
 	}
 	xmlFile, err := os.Open(xmlPath)
 	if err != nil {
@@ -237,6 +370,7 @@ func buildETWMap(ctx context.Context, etlPath, manifestPath, outputPath string) 
 	}
 	defer xmlFile.Close()
 	result := etwQualificationMap{Version: 1, Provider: "windows-etw-diskio", DiskID: manifest.DiskID, BaseSnapshot: manifest.BaseSnapshot, FinalSnapshot: manifest.FinalSnapshot, BlockSize: 1 << 20, DiskSize: manifest.DiskSize, Complete: false, TraceSHA256: traceHash}
+	result.DiskNumber, result.ComputerName = &manifest.DiskNumber, manifest.ComputerName
 	ranges, first, last, eventsSeen, ignoredEvents, err := collectETWCandidates(xmlFile, manifest)
 	if err != nil {
 		return err
@@ -247,9 +381,31 @@ func buildETWMap(ctx context.Context, etlPath, manifestPath, outputPath string) 
 	}
 	result.StartUTC, result.EndUTC = first.UTC().Format(time.RFC3339Nano), last.UTC().Format(time.RFC3339Nano)
 	result.Writes = ranges
-	// tracerpt conversion cannot establish WNODE loss counters, all storage command
-	// coverage, or the VSS boundary. Keep this map unusable for CBT delta selection.
+	// These counters come from OpenTrace's finalized TRACE_LOGFILE_HEADER, not
+	// missing XML fields or localized tracerpt output. A zero is now observable.
+	result.EventsLost, result.BuffersLost = metadata.EventsLost, metadata.BuffersLost
+	result.LossCountersAvailable = true
+	result.TraceHeader = &metadata
+	result.EventTimeSource = "Get-WinEvent/ETL/ToXml"
+	if err := validateETWEventWindow(first, last, metadata); err != nil {
+		return err
+	}
+	// Preserve event timestamps separately from session times. Matching clocks
+	// do not establish continuous identity or coverage of every mutation.
+	// Disk identity continuity and coverage of all mutations remain unproven.
 	result.Complete = false
+	check, err := os.Open(etlPath)
+	if err != nil {
+		return err
+	}
+	defer check.Close()
+	h.Reset()
+	if _, err := io.Copy(h, check); err != nil {
+		return err
+	}
+	if fmt.Sprintf("%x", h.Sum(nil)) != traceHash {
+		return errors.New("ETL trace changed while exporting candidates")
+	}
 	encoded, err := json.MarshalIndent(result, "", "  ")
 	if err != nil {
 		return err
@@ -414,26 +570,51 @@ func isDiskMutation(id uint16, opcode uint8, fields map[string]string) bool {
 }
 
 func validateETWMap(m etwQualificationMap, diskID, baseSnapshot, finalSnapshot string) string {
+	if reason := validateETWMapStructure(m, diskID, baseSnapshot, finalSnapshot); reason != "" {
+		return reason
+	}
+	if m.TraceHeader == nil || m.TraceHeader.BufferSize == 0 || m.TraceHeader.FileSize <= 0 {
+		return "ETW trace length was not verified against a finalized native header"
+	}
+	if blockers := etwQualificationBlockers(m); len(blockers) != 0 {
+		return blockers[0]
+	}
+	return ""
+}
+
+func etwQualificationBlockers(m etwQualificationMap) []string {
+	var blockers []string
+	if !m.LossCountersAvailable {
+		blockers = append(blockers, "ETW loss counters are unavailable")
+	} else if m.EventsLost != 0 || m.BuffersLost != 0 {
+		blockers = append(blockers, "ETW session reports lost events or buffers")
+	}
+	if !m.IdentityVerified {
+		blockers = append(blockers, "ETW disk identity was not verified against the capture")
+	}
+	if !m.Complete {
+		blockers = append(blockers, "ETW session is incomplete")
+	}
+	return blockers
+}
+
+func validateETWMapStructure(m etwQualificationMap, diskID, baseSnapshot, finalSnapshot string) string {
 	if m.Version != 1 || m.Provider != "windows-etw-diskio" {
 		return "unsupported ETW map version or provider"
 	}
 	if m.DiskID == "" || !strings.EqualFold(m.DiskID, diskID) || m.BaseSnapshot != baseSnapshot || m.FinalSnapshot != finalSnapshot || baseSnapshot == finalSnapshot {
 		return "disk or VSS snapshot identity mismatch"
 	}
-	if !m.LossCountersAvailable {
-		return "ETW loss counters are unavailable"
-	}
-	if m.EventsLost != 0 || m.BuffersLost != 0 {
-		return "ETW session reports lost events or buffers"
-	}
-	if !m.IdentityVerified {
-		return "ETW disk identity was not verified against the capture"
-	}
-	if !m.Complete {
-		return "ETW session is incomplete"
-	}
 	if m.BlockSize != 1<<20 || m.DiskSize <= 0 {
 		return "invalid ETW map geometry"
+	}
+	if m.TraceHeader != nil {
+		if err := validateETWTraceMetadata(*m.TraceHeader); err != nil {
+			return err.Error()
+		}
+		if !m.LossCountersAvailable || m.EventsLost != m.TraceHeader.EventsLost || m.BuffersLost != m.TraceHeader.BuffersLost {
+			return "ETW loss counters disagree with the recorded trace header"
+		}
 	}
 	start, startErr := time.Parse(time.RFC3339Nano, m.StartUTC)
 	end, endErr := time.Parse(time.RFC3339Nano, m.EndUTC)

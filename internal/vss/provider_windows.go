@@ -90,6 +90,11 @@ func (p localProvider) CreateSet(ctx context.Context, volumes []string) (Snapsho
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	// Do not create a snapshot if its ownership cannot be recorded for recovery.
+	directory, err := ownedSnapshotDirectory()
+	if err != nil {
+		return nil, fmt.Errorf("prepare VSS snapshot ownership records: %w", err)
+	}
 	// Wait for the create response even on cancellation so the snapshot ID can be reclaimed.
 	command := "New-MigrationShadow"
 	if p.systemVolume {
@@ -106,15 +111,11 @@ func (p localProvider) CreateSet(ctx context.Context, volumes []string) (Snapsho
 		fmt.Fprintln(p.diagnostics, "vss: created snapshot", id)
 	}
 
-	set := &localSnapshot{id: id, snapshot: Snapshot{VolumePath: volumes[0]}}
-	if directory, err := ownedSnapshotDirectory(); err == nil {
-		set.record = filepath.Join(directory, id)
-		if err = os.WriteFile(set.record, nil, 0600); err != nil {
-			set.record = ""
-			return nil, errors.Join(fmt.Errorf("record VSS snapshot: %w", err), set.Close())
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return nil, errors.Join(err, set.Close())
+	set := &localSnapshot{id: id, snapshot: Snapshot{ID: id, VolumePath: volumes[0]}}
+	set.record = filepath.Join(directory, id)
+	if err = os.WriteFile(set.record, nil, 0600); err != nil {
+		set.record = ""
+		return nil, errors.Join(fmt.Errorf("record VSS snapshot: %w", err), set.Close())
 	}
 	device, err := runShadow(ctx, "Get-MigrationShadowDevice", id)
 	if err != nil || device == "" {
@@ -133,6 +134,7 @@ type localSnapshot struct {
 	snapshot Snapshot
 	record   string
 	closed   bool
+	remove   func(context.Context, string) error
 }
 
 func (s *localSnapshot) Snapshots() []Snapshot { return []Snapshot{s.snapshot} }
@@ -145,7 +147,14 @@ func (s *localSnapshot) Close() error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	if _, err := runShadow(ctx, "Remove-MigrationShadow", s.id); err != nil {
+	remove := s.remove
+	if remove == nil {
+		remove = func(ctx context.Context, id string) error {
+			_, err := runShadow(ctx, "Remove-MigrationShadow", id)
+			return err
+		}
+	}
+	if err := remove(ctx, s.id); err != nil {
 		return fmt.Errorf("delete owned VSS snapshot %s: %w", s.id, err)
 	}
 	if s.record != "" {
@@ -162,7 +171,14 @@ func ownedSnapshotDirectory() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return snapshotDirectory(filepath.Join(filepath.Dir(binary), "State"))
+	return ensureSnapshotDirectory(filepath.Join(filepath.Dir(binary), "State"))
+}
+
+func ensureSnapshotDirectory(state string) (string, error) {
+	if err := os.MkdirAll(state, 0700); err != nil {
+		return "", err
+	}
+	return snapshotDirectory(state)
 }
 
 func snapshotDirectory(state string) (string, error) {

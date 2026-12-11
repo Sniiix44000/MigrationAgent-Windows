@@ -1,12 +1,80 @@
 package main
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
 	"encoding/xml"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
+
+func TestProjectETWCandidatesToPartition(t *testing.T) {
+	const block = int64(1 << 20)
+	m := etwQualificationMap{BlockSize: block, DiskSize: 5 * block, Writes: []etwBlockRange{
+		{Offset: 0, Length: block}, {Offset: block, Length: block}, {Offset: 3 * block, Length: block},
+	}}
+	got, err := projectETWCandidatesToPartition(m, block/2, 3*block)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, []int64{0, block, 2 * block}) {
+		t.Fatalf("partition-relative blocks = %v", got)
+	}
+	if _, err := projectETWCandidatesToPartition(m, 4*block, 2*block); err == nil {
+		t.Fatal("accepted partition outside disk")
+	}
+}
+
+func TestETWPartitionComparisonIsLabOnly(t *testing.T) {
+	const block = 1 << 20
+	dir := t.TempDir()
+	base, current, mapPath := filepath.Join(dir, "base.raw"), filepath.Join(dir, "current.raw"), filepath.Join(dir, "map.json")
+	if err := os.WriteFile(base, make([]byte, block), 0600); err != nil {
+		t.Fatal(err)
+	}
+	image := make([]byte, block)
+	image[0] = 1
+	if err := os.WriteFile(current, image, 0600); err != nil {
+		t.Fatal(err)
+	}
+	m := validETWMap()
+	m.IdentityVerified, m.Complete = false, false
+	encoded, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(mapPath, encoded, 0600); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"-base", base, "-current", current, "-map", mapPath, "-disk-id", m.DiskID, "-base-snapshot", m.BaseSnapshot, "-final-snapshot", m.FinalSnapshot, "-partition-offset", "524288", "-partition-size", "1048576"}
+	var out, stderr bytes.Buffer
+	if code := runETWQualification(context.Background(), args, &out, &stderr); code != 2 {
+		t.Fatalf("partition comparison without lab mode returned %d", code)
+	}
+	out.Reset()
+	stderr.Reset()
+	args = append(args, "-lab-compare")
+	if code := runETWQualification(context.Background(), args, &out, &stderr); code != 0 {
+		t.Fatalf("lab comparison returned %d: %s %s", code, &out, &stderr)
+	}
+	var report etwQualificationReport
+	if err := json.Unmarshal(out.Bytes(), &report); err != nil {
+		t.Fatal(err)
+	}
+	if report.Qualified || report.LabMatch == nil || !*report.LabMatch || report.Scope != "partition" || report.Result.MissedBlocks != 0 {
+		t.Fatalf("unexpected result: %+v", report)
+	}
+	if len(report.QualificationBlockers) != 3 {
+		t.Fatalf("missing identity, continuity or scope blockers: %v", report.QualificationBlockers)
+	}
+	if report.Geometry == nil || report.Geometry.DiskOffset != block/2 || report.Geometry.Size != block {
+		t.Fatalf("missing comparison origin and size: %+v", report.Geometry)
+	}
+}
 
 func validETWMap() etwQualificationMap {
 	return etwQualificationMap{
@@ -15,7 +83,8 @@ func validETWMap() etwQualificationMap {
 		StartUTC: "2026-12-03T10:00:00Z", EndUTC: "2026-12-03T10:05:00Z",
 		LossCountersAvailable: true, IdentityVerified: true,
 		Complete: true, BlockSize: 1 << 20, DiskSize: 2 << 20,
-		Writes: []etwBlockRange{{Offset: 0, Length: 1 << 20}},
+		TraceHeader: &etwTraceMetadata{Source: "OpenTraceW/TRACE_LOGFILE_HEADER", StartUTC: "2026-12-03T10:00:00Z", EndUTC: "2026-12-03T10:05:00Z", BuffersWritten: 8, BufferSize: 65536, FileSize: 8 * 65536},
+		Writes:      []etwBlockRange{{Offset: 0, Length: 1 << 20}},
 	}
 }
 

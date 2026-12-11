@@ -14,6 +14,18 @@ import (
 	"migrationagent-windows/internal/replication"
 )
 
+// CompareDiskIdentity allows GPT changes on the same disk without accepting
+// a replacement disk or geometry that is incompatible with the verified base.
+func CompareDiskIdentity(base, source Layout) error {
+	if base.DiskBytes != source.DiskBytes || base.SectorSize != source.SectorSize {
+		return errors.New("source disk geometry differs from the verified base")
+	}
+	if base.diskGUID == ([16]byte{}) || base.diskGUID != source.diskGUID {
+		return errors.New("source GPT disk identity differs from the verified base")
+	}
+	return nil
+}
+
 // ComparePreservedRegions rejects a partition delta that would leave older GPT
 // or boot partition content in the reconstructed disk.
 func ComparePreservedRegions(ctx context.Context, base Image, baseLayout Layout, disk Image, layout Layout, number int) error {

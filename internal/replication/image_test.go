@@ -7,8 +7,31 @@ import (
 	"encoding/binary"
 	"errors"
 	"os"
+	"reflect"
 	"testing"
 )
+
+func TestCandidateBlocksForExtents(t *testing.T) {
+	reports := []FileExtentReport{{Complete: true, Extents: []VolumeExtent{
+		{Offset: blockSize - 2, Length: 4},
+		{Offset: 0, Length: 1},
+		{Offset: blockSize * 3, Length: 1},
+	}}}
+	got, err := CandidateBlocksForExtents(blockSize*4, reports)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []int64{0, blockSize, blockSize * 3}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("CandidateBlocksForExtents() = %v, want %v", got, want)
+	}
+	if _, err := CandidateBlocksForExtents(blockSize, []FileExtentReport{{Complete: false}}); err == nil {
+		t.Fatal("incomplete extent report was accepted")
+	}
+	if _, err := CandidateBlocksForExtents(blockSize, []FileExtentReport{{Complete: true, Extents: []VolumeExtent{{Offset: blockSize, Length: 1}}}}); err == nil {
+		t.Fatal("out-of-range extent was accepted")
+	}
+}
 
 func TestDeltaReconstructsImage(t *testing.T) {
 	base := bytes.Repeat([]byte{0x55}, 2*blockSize+4096)
@@ -89,6 +112,9 @@ func TestCompareChangedBlocks(t *testing.T) {
 	if stats.Matched || stats.CandidateBlocks != 1 || stats.ActualBlocks != 2 ||
 		stats.MatchedBlocks != 1 || stats.MissedBlocks != 1 || stats.FalsePositive != 0 {
 		t.Fatalf("unexpected incomplete CBT comparison: %+v", stats)
+	}
+	if len(stats.MissedBlockOffsets) != 1 || stats.MissedBlockOffsets[0] != 2*blockSize || stats.MissedOffsetsTruncated {
+		t.Fatalf("incorrect missed block coordinates: %+v", stats)
 	}
 	if stats.BaseBytesRead != int64(len(base)) || stats.CurrentBytesRead != int64(len(current)) {
 		t.Fatalf("unexpected comparison read counts: %+v", stats)

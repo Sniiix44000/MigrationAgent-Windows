@@ -28,7 +28,7 @@ func main() {
 	step := commandName(args)
 	start := time.Now()
 	logs := agentLogDirectory()
-	_ = diagnostics.Write(logs, "agent", step, "OPERATION_STARTED", "Opération démarrée.", 0)
+	_ = diagnostics.Write(logs, "agent", step, "OPERATION_STARTED", operationStartedMessage(step), 0)
 	if code := run(ctx, args, os.Stdout, os.Stderr, inventory.NewLocalProvider(os.Stderr)); code != 0 {
 		failure, message := commandFailure(step)
 		if code == 2 {
@@ -41,8 +41,29 @@ func main() {
 	_ = diagnostics.Write(logs, "agent", step, "OPERATION_COMPLETED", "Opération terminée.", time.Since(start))
 }
 
+func operationStartedMessage(step string) string {
+	switch step {
+	case "etw-identity-watch":
+		return "Observation de l’identité disque démarrée."
+	case "capture", "capture-system", "snapshot-info":
+		return "Capture ou contrôle du cliché démarré."
+	case "delta", "gpt-delta", "gpt-delta-offline", "gpt-delta-cbt", "gpt-block-manifest":
+		return "Calcul du delta démarré."
+	case "send", "receive":
+		return "Opération de transfert démarrée."
+	case "apply", "gpt-apply", "gpt-apply-direct", "gpt-apply-offline":
+		return "Application du delta démarrée."
+	case "install-service", "upgrade-service", "remove-service":
+		return "Cycle de vie du service démarré."
+	default:
+		return "Opération démarrée."
+	}
+}
+
 func commandFailure(step string) (string, string) {
 	switch step {
+	case "etw-identity-watch":
+		return "CBT_IDENTITY_FAILED", "Vérifier le rapport d’identité et les événements de périphérique ; conserver le repli par scan intégral."
 	case "etw-qualify":
 		return "CBT_COMPARE_FAILED", "Vérifier le rapport du témoin, la carte ETW ou les pertes de collecte."
 	case "inventory":
@@ -59,11 +80,11 @@ func commandFailure(step string) (string, string) {
 		return "TRANSFER_FAILED", "Vérifier le réseau, les accès HTTPS et l’espace du récepteur."
 	case "gpt-info", "gpt-partition-hash":
 		return "DISK_VERIFY_FAILED", "Vérifier le disque, la géométrie GPT et la partition sélectionnée."
-	case "delta", "gpt-delta":
+	case "delta", "gpt-delta", "gpt-delta-offline", "gpt-delta-cbt", "gpt-block-manifest":
 		return "DELTA_FAILED", "Vérifier la capture et l’image de référence du delta."
 	case "compare-cbt":
 		return "CBT_COMPARE_FAILED", "Vérifier les captures et les plages candidates du suivi des écritures."
-	case "apply", "gpt-apply", "gpt-apply-direct":
+	case "apply", "gpt-apply", "gpt-apply-direct", "gpt-apply-offline":
 		return "DISK_APPLY_FAILED", "Vérifier le disque cible, le delta et son empreinte."
 	default:
 		return "OPERATION_FAILED", "Opération en échec. Consulter le diagnostic de la commande."
@@ -73,9 +94,9 @@ func commandFailure(step string) (string, string) {
 func commandName(args []string) string {
 	if len(args) != 0 {
 		switch args[0] {
-	case "inventory", "serve", "snapshot-info", "capture", "capture-system", "delta", "apply", "compare-cbt", "etw-qualify", "usn-checkpoint", "send", "receive",
-			"gpt-info", "gpt-extract", "gpt-partition-hash", "gpt-assemble", "gpt-delta", "gpt-apply",
-			"gpt-apply-direct", "service", "install-service", "remove-service", "upgrade-service":
+		case "inventory", "serve", "snapshot-info", "capture", "capture-system", "delta", "apply", "compare-cbt", "etw-qualify", "etw-identity-watch", "usn-checkpoint", "file-extents", "send", "receive",
+			"gpt-info", "gpt-extract", "gpt-partition-hash", "gpt-assemble", "gpt-delta", "gpt-delta-offline", "gpt-block-manifest", "gpt-apply",
+			"gpt-apply-direct", "gpt-apply-offline", "gpt-delta-cbt", "service", "install-service", "remove-service", "upgrade-service":
 			return args[0]
 		}
 	}
@@ -102,14 +123,24 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, provider 
 			return runService(ctx, args, stderr, provider)
 		case "snapshot-info":
 			return runSnapshotInfo(ctx, args[1:], stdout, stderr)
-		case "capture", "delta", "apply", "compare-cbt", "usn-checkpoint":
+		case "capture", "delta", "apply", "compare-cbt", "usn-checkpoint", "file-extents":
 			return runCopy(ctx, args, stdout, stderr)
 		case "etw-qualify":
 			return runETWQualification(ctx, args[1:], stdout, stderr)
+		case "etw-identity-watch":
+			return runETWIdentityWatch(ctx, args[1:], stdout, stderr)
 		case "capture-system":
 			return runCaptureSystem(ctx, args[1:], stdout, stderr)
 		case "send", "receive":
 			return runTransfer(ctx, args, stdout, stderr)
+		case "gpt-delta-offline":
+			return runOfflineDelta(ctx, args[1:], stdout, stderr)
+		case "gpt-delta-cbt":
+			return runCBTDelta(ctx, args[1:], stdout, stderr)
+		case "gpt-block-manifest":
+			return runBlockManifest(ctx, args[1:], stdout, stderr)
+		case "gpt-apply-offline":
+			return runOfflineApply(ctx, args[1:], stdout, stderr)
 		case "gpt-info", "gpt-extract", "gpt-partition-hash", "gpt-assemble", "gpt-delta", "gpt-apply", "gpt-apply-direct":
 			return runSystemDisk(ctx, args, stdout, stderr)
 		}
@@ -118,7 +149,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, provider 
 		return serve(ctx, stderr, provider)
 	}
 	if len(args) != 1 || args[0] != "inventory" {
-		fmt.Fprintln(stderr, "Usage: migrationagent <inventory|serve|snapshot-info|capture|capture-system|delta|apply|compare-cbt|etw-qualify|usn-checkpoint|send|receive|gpt-info|gpt-extract|gpt-partition-hash|gpt-assemble|gpt-delta|gpt-apply|gpt-apply-direct>")
+		fmt.Fprintln(stderr, "Usage: migrationagent <inventory|serve|snapshot-info|capture|capture-system|delta|apply|compare-cbt|etw-qualify|usn-checkpoint|file-extents|send|receive|gpt-info|gpt-extract|gpt-partition-hash|gpt-assemble|gpt-delta|gpt-delta-offline|gpt-delta-cbt|gpt-block-manifest|gpt-apply|gpt-apply-direct|gpt-apply-offline>")
 		return 2
 	}
 
