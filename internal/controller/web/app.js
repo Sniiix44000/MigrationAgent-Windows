@@ -11,7 +11,9 @@ let model;
 let serverClockOffset = 0;
 let selected = '';
 let pending = false;
-let refreshing = false;
+let refreshRequest;
+let nextRefreshAfter = 0;
+let refreshFailures = 0;
 let requestKeys = new Map();
 let latestSnapshot = '';
 let latestDetail = '';
@@ -93,12 +95,23 @@ function error(message = '') {
 }
 
 async function reload(force = false) {
-  if (refreshing) return;
-  refreshing = true;
+  if (refreshRequest) {
+    await refreshRequest;
+    if (!force) return;
+  }
+  const request = refreshDashboard(force);
+  refreshRequest = request;
+  try { await request; }
+  finally { if (refreshRequest === request) refreshRequest = undefined; }
+}
+
+async function refreshDashboard(force) {
   try {
     const requestStartedAt = Date.now();
-    const next = await api('/dashboard');
+    const next = await api('/dashboard', { signal: AbortSignal.timeout(15000) });
     const responseReceivedAt = Date.now();
+    refreshFailures = 0;
+    nextRefreshAfter = 0;
     if (next.serverTime) serverClockOffset = Date.parse(next.serverTime) - (requestStartedAt + responseReceivedAt) / 2;
     $('connection').textContent = 'Contrôleur connecté';
     const dashboard = { ...next };
@@ -111,11 +124,15 @@ async function reload(force = false) {
       render();
     }
   } catch (failure) {
-    $('connection').textContent = 'Connexion interrompue';
-    error(failure.message);
-  } finally {
-    refreshing = false;
+    refreshFailures++;
+    nextRefreshAfter = Date.now() + Math.min(30000, 1600 * 2 ** Math.min(refreshFailures, 5));
+    $('connection').textContent = 'Connexion interrompue · nouvelle tentative automatique';
+    if (!model) error(failure.message);
   }
+}
+
+function pollDashboard() {
+  if (!document.hidden && Date.now() >= nextRefreshAfter) reload();
 }
 
 function showPage() {
@@ -306,6 +323,39 @@ function renderGroups() {
   $('groups-list').querySelectorAll('[data-cancel-schedule]').forEach(button => button.addEventListener('click', () => cancelGroupSchedule(button.dataset.cancelSchedule)));
 }
 
+let scheduleReadinessLookup;
+let scheduleReady = false;
+let scheduleSubmitting = false;
+const scheduleRequests = new Map();
+
+async function loadScheduleReadiness() {
+  scheduleReadinessLookup?.abort();
+  const lookup = new AbortController();
+  scheduleReadinessLookup = lookup;
+  scheduleReady = false;
+  updateScheduleOffsets();
+  const form = $('schedule-form');
+  const status = $('schedule-readiness');
+  const refresh = $('schedule-readiness-refresh');
+  refresh.disabled = true;
+  status.textContent = 'Vérification des conditions du contrôleur…';
+  try {
+    const report = await api('/groups/' + encodeURIComponent(form.dataset.groupId) + '/readiness', { signal: lookup.signal });
+    if (lookup.signal.aborted || !$('schedule-dialog').open) return;
+    scheduleReady = report.members.length > 0 && !report.issues.length && report.members.every(member => !member.issue);
+    status.innerHTML = '<ul>' + report.members.map(member => '<li>' + html(member.name) + ' · ' +
+      html(member.issue || 'Conditions du contrôleur satisfaites') + '</li>').join('') + '</ul>' +
+      (report.issues.length ? '<ul>' + report.issues.map(issue => '<li>' + html(issue) + '</li>').join('') + '</ul>' : '');
+  } catch (failure) {
+    if (!lookup.signal.aborted) status.textContent = 'Vérification indisponible. ' + failure.message;
+  } finally {
+    if (!lookup.signal.aborted) {
+      refresh.disabled = false;
+      updateScheduleOffsets();
+    }
+  }
+}
+
 function scheduleGroup(id) {
   const group = model.groups.find(item => item.id === id);
   $('schedule-form').dataset.groupId = id;
@@ -314,7 +364,13 @@ function scheduleGroup(id) {
   updateScheduleOffsets();
   $('schedule-form-error').hidden = true;
   $('schedule-dialog').showModal();
+  loadScheduleReadiness();
 }
+
+$('schedule-readiness-refresh').addEventListener('click', loadScheduleReadiness);
+$('schedule-dialog').addEventListener('close', () => {
+  if (!$('schedule-dialog').open) scheduleReadinessLookup?.abort();
+});
 
 function updateScheduleOffsets() {
   const form = $('schedule-form');
@@ -334,25 +390,33 @@ function updateScheduleOffsets() {
   }).join('');
   select.innerHTML = (candidates.length > 1 ? '<option value="" selected disabled>Choisissez le décalage UTC</option>' : '') + options;
   select.disabled = false;
-  $('schedule-save').disabled = candidates.length > 1;
+  $('schedule-save').disabled = !scheduleReady || scheduleSubmitting || candidates.length > 1;
 }
 
 $('schedule-form').elements.localTime.addEventListener('input', updateScheduleOffsets);
-$('schedule-form').elements.offset.addEventListener('change', () => { $('schedule-save').disabled = !$('schedule-form').elements.offset.value; });
+$('schedule-form').elements.offset.addEventListener('change', () => {
+  $('schedule-save').disabled = !scheduleReady || scheduleSubmitting || !$('schedule-form').elements.offset.value;
+});
 $('schedule-form').addEventListener('submit', async event => {
   event.preventDefault();
+  if (!scheduleReady || scheduleSubmitting) return;
   const form = event.currentTarget;
   const button = $('schedule-save');
+  scheduleSubmitting = true;
   button.disabled = true;
   try {
     const scheduledAt = new Date(Number(form.elements.offset.value)).toISOString();
-    await post('/groups/' + encodeURIComponent(form.dataset.groupId) + '/schedules', { scheduledAt }, { 'Idempotency-Key': crypto.randomUUID() });
+    const request = form.dataset.groupId + '/' + scheduledAt;
+    const key = scheduleRequests.get(request) ?? crypto.randomUUID();
+    scheduleRequests.set(request, key);
+    await post('/groups/' + encodeURIComponent(form.dataset.groupId) + '/schedules', { scheduledAt }, { 'Idempotency-Key': key });
+    scheduleRequests.delete(request);
     $('schedule-dialog').close();
     await reload(true);
   } catch (failure) {
     $('schedule-form-error').textContent = failure.message;
     $('schedule-form-error').hidden = false;
-  } finally { updateScheduleOffsets(); }
+  } finally { scheduleSubmitting = false; updateScheduleOffsets(); }
 });
 
 async function cancelGroupSchedule(id) {
@@ -659,6 +723,7 @@ function migrationCommands(m, active) {
     allowed('replicate') && button('Lancer la précopie', 'precopy', prepared ? '' : 'primary', locked || incompatible),
     allowed('replicate') && button('Répéter', 'rehearsal', prepared && !rehearsed ? 'primary' : '', locked || incompatible || !prepared),
     button('Voir le journal', 'journal'),
+    (allowed('replicate') || allowed('cutover')) && button('Préparation', 'readiness'),
     m.proxmoxTarget && (allowed('replicate') || allowed('cutover')) && button('Vérifier la cible', 'inspect-target'),
     allowed('cutover') && button('Basculer la VM', 'cutover', 'danger', locked || incompatible || !prepared || !rehearsed),
     allowed('cutover') && m.sourceFenced && !m.productionOnTarget && button('Retour à la source', 'rollback', 'danger', Boolean(active)),
@@ -738,7 +803,7 @@ function detail(m, operation) {
   const inventoryDetails = inventory ? '<section class="info-group"><div class="section-head"><h3>Inventaire Windows</h3>' +
     '<a href="/v1/migrations/' + encodeURIComponent(m.id) + '/inventory">Télécharger le JSON</a></div><div class="metrics">' +
     metric('Système source', inventory.windows) + metric('Architecture', inventory.architecture || '—') +
-      metric('Disque Windows', bytes(inventory.diskBytes)) + metric('Compatibilité pilote', inventory.compatible ? 'Vérifiée' : 'À corriger') +
+      metric('Disque Windows', inventory.diskBytes > 0 ? bytes(inventory.diskBytes) : 'Indisponible') + metric('Taille exacte du disque', exactDiskSize(inventory.diskBytes)) + metric('Compatibilité pilote', inventory.compatible ? 'Vérifiée' : 'À corriger') +
       metric('Dernier relevé reçu', inventory.observedAt ? date(inventory.observedAt) : 'Date inconnue') + '</div>' +
       (inventory.reasons?.length ? '<p class="info-note">' + html(inventory.reasons.join(' ')) + '</p>' : '') +
       inventorySections(inventory.details) + '</section>' : '';
@@ -1185,8 +1250,8 @@ function resetCreationOptions() {
   createVMBridge.disabled = true;
   createVMBridgeStatus.textContent = '';
   createVMStorage.replaceChildren(new Option('Sans disque', ''));
-  createVMStorage.disabled = createVMDiskSize.disabled = true;
-  createVMDiskSize.value = '';
+  createVMStorage.disabled = true;
+  resetDiskSizing();
   createVMStorageStatus.textContent = '';
 }
 
@@ -1231,8 +1296,50 @@ async function loadCreationStorages(path, signal) {
   }
 }
 
+const diskBytesInput = $('proxmox-disk-bytes');
+const diskHint = $('proxmox-disk-hint');
+const bytesPerGiB = 2 ** 30;
+
+function resetDiskSizing() {
+  const disabled = !createVMStorage.value;
+  $('proxmox-disk-sizing').hidden = disabled;
+  for (const input of [diskBytesInput, createVMDiskSize]) {
+    input.disabled = disabled;
+    input.value = '';
+    input.setCustomValidity('');
+  }
+  diskHint.textContent = '';
+}
+
+function syncDiskSizing(event) {
+  const input = event.target;
+  const fromBytes = input === diskBytesInput;
+  const output = fromBytes ? createVMDiskSize : diskBytesInput;
+  const raw = fromBytes ? input.value.trim().replace(/[ \u00a0\u202f]/g, '') : input.value;
+  output.value = '';
+  output.setCustomValidity('');
+  let error = '';
+  if (raw) {
+    const size = Number(raw);
+    const gib = fromBytes ? size / bytesPerGiB : size;
+    if (!/^\d+$/.test(raw) || !Number.isSafeInteger(size) || size <= 0) {
+      error = 'Saisissez un nombre entier positif.';
+    } else if (!Number.isInteger(gib) || gib > Number(createVMDiskSize.max)) {
+      error = 'Création automatique limitée aux tailles entières de 1 à 65 536 Gio. Choisissez « Sans disque » et préparez le disque à sa taille exacte dans Proxmox.';
+    } else {
+      output.value = String(fromBytes ? gib : gib * bytesPerGiB);
+    }
+  } else if (input.value) {
+    error = 'Saisissez une taille.';
+  }
+  input.setCustomValidity(error);
+  diskHint.textContent = error;
+}
+
+diskBytesInput.addEventListener('input', syncDiskSizing);
+createVMDiskSize.addEventListener('input', syncDiskSizing);
 createVMStorage.addEventListener('change', () => {
-  createVMDiskSize.disabled = !createVMStorage.value;
+  if (!createVMStorage.value || createVMDiskSize.disabled) resetDiskSizing();
 });
 createVMNode.addEventListener('change', loadCreationOptions);
 
@@ -1298,6 +1405,7 @@ createVMForm.addEventListener('submit', async event => {
     updateCreateTarget();
   } catch (failure) {
     createVMStatus.textContent = failure.message + ' Vérifiez le VMID sur Proxmox avant de renvoyer la demande.';
+    createVMSubmit.disabled = createVMFields.disabled = false;
     return;
   } finally {
     createVMClose.disabled = false;
@@ -1329,7 +1437,15 @@ async function checkCreation() {
         persistPendingCreations();
         updateCreateTarget();
         if (result !== 'OK') {
-          createVMStatus.textContent = 'La tâche Proxmox a échoué. Consultez son journal. ' + task;
+          if (!Array.from(createVMNode.options).some(option => option.value === vm.node)) {
+            createVMNode.add(new Option(vm.node, vm.node));
+          }
+          createVMNode.value = vm.node;
+          for (const field of ['name', 'id', 'cores', 'memory']) createVMForm.elements[field].value = vm[field];
+          createVMFields.hidden = createVMSubmit.hidden = false;
+          createVMFields.disabled = createVMSubmit.disabled = false;
+          createVMStatus.textContent = 'La tâche Proxmox a échoué. Consultez son journal et vérifiez le VMID avant une nouvelle demande. ' + task;
+          loadCreationOptions();
           return;
         }
         const label = vm.node + ' / VM ' + vm.id;
@@ -1635,6 +1751,36 @@ $('list').addEventListener('click', event => {
   render();
 });
 
+let readinessMigration;
+let readinessLookup;
+async function loadReadiness() {
+  readinessLookup?.abort();
+  const lookup = new AbortController();
+  readinessLookup = lookup;
+  const refresh = $('readiness-refresh');
+  const status = $('readiness-status');
+  const data = $('readiness-data');
+  refresh.disabled = true;
+  status.textContent = 'Lecture des conditions du contrôleur…';
+  data.replaceChildren();
+  try {
+    const report = await api('/migrations/' + encodeURIComponent(readinessMigration) + '/readiness', { signal: lookup.signal });
+    if (lookup.signal.aborted || !$('readiness-dialog').open) return;
+    const migration = model.migrations.find(item => item.id === readinessMigration);
+    status.textContent = (migration?.name || 'Migration') + ' · ' + date(report.observedAt);
+    data.innerHTML = '<ul>' + report.operations.map(operation => '<li><strong>' + html(jobs[operation.kind]) +
+      '</strong> · ' + html(operation.issue || 'Conditions du contrôleur satisfaites') + '</li>').join('') + '</ul>';
+  } catch (failure) {
+    if (!lookup.signal.aborted) status.textContent = failure.message;
+  } finally {
+    if (!lookup.signal.aborted) refresh.disabled = false;
+  }
+}
+$('readiness-refresh').addEventListener('click', loadReadiness);
+$('readiness-dialog').addEventListener('close', () => {
+  if (!$('readiness-dialog').open) readinessLookup?.abort();
+});
+
 const targetReportDialog = $('target-report-dialog');
 const targetReportStatus = $('target-report-status');
 const targetReportData = $('target-report-data');
@@ -1652,11 +1798,12 @@ function targetNetworkMarkup(network) {
   ).join('') + '</ul>';
 }
 
-function targetDiskMarkup(disks, bindingForDisk = () => '') {
+function targetDiskMarkup(disks, bindingForDisk = () => '', sizes = {}) {
   if (!disks.length) return '<p>Aucun disque candidat rattaché à la VM sur le stockage sélectionné.</p>';
   return '<ul>' + disks.map(disk =>
     '<li><strong>' + html(disk.slot) + '</strong> · <code>' + html(disk.volume) +
-    '</code>' + bindingForDisk(disk) + '</li>').join('') + '</ul>';
+    '</code>' + (sizes[disk.slot] ? ' · ' + html(exactDiskSize(sizes[disk.slot])) : ' · Taille inconnue') +
+    bindingForDisk(disk) + '</li>').join('') + '</ul>';
 }
 
 async function loadTargetReport() {
@@ -1669,9 +1816,13 @@ async function loadTargetReport() {
   try {
     const report = await api('/migrations/' + encodeURIComponent(inspectedMigration) + '/target', { signal });
     if (signal.aborted || !targetReportDialog.open) return;
-    targetReportStatus.textContent = report.issues.length || report.networkIssue || report.diskIssue || report.disks?.length === 0
-      ? 'Points à vérifier' : 'VM arrêtée et stockage visible.';
     const vm = report.vm;
+    const migration = model.migrations.find(item => item.id === inspectedMigration);
+    const sourceSize = migration?.inventory?.diskBytes;
+    const targetSize = report.selectedDisk?.slot ? report.diskSizes?.[report.selectedDisk.slot] : undefined;
+    const sizeComparison = compareDiskSizes(sourceSize, targetSize, Boolean(report.selectedDisk?.slot));
+    targetReportStatus.textContent = report.issues.length || report.networkIssue || report.diskIssue || report.disks?.length === 0 || sizeComparison.state !== 'match'
+      ? 'Points à vérifier' : 'Tailles configurées identiques. VM arrêtée et stockage visible.';
     const networkReport = report.networkIssue ? '<p>' + html(report.networkIssue) + '</p>' :
       report.network ? targetNetworkMarkup(report.network) : '';
     let diskReport = '';
@@ -1679,7 +1830,7 @@ async function loadTargetReport() {
     if (report.disks) {
       diskReport += targetDiskMarkup(report.disks, disk => {
         if (report.issues.length || !report.targetName || !vm) return '';
-        if (report.selectedDisk && (
+        if (report.selectedDisk?.slot && (
           disk.slot !== report.selectedDisk.slot || disk.volume !== report.selectedDisk.volume
         )) return '';
         const fields = {
@@ -1688,17 +1839,24 @@ async function loadTargetReport() {
           slot: disk.slot,
           volume: disk.volume
         };
-        return '<details><summary>Paramètres pour l’adaptateur</summary>' +
+        const comparison = compareDiskSizes(sourceSize, report.diskSizes?.[disk.slot], true);
+        return '<p class="info-note">' + html(comparison.message) + '</p><details><summary>Paramètres pour l’adaptateur</summary>' +
           '<p>Dans <code>proxmox-disks.json</code>, reportez ces champs dans l’entrée <code>targets</code> nommée <code>' +
-          html(report.targetName) + '</code>.</p><pre>' + html(JSON.stringify(fields, null, 2)) + '</pre></details>';
-      });
+          html(report.targetName) + '</code>.</p><pre>' + html(JSON.stringify(fields, null, 2)) + '</pre>' +
+          '<button type="button" data-copy-binding>Copier les paramètres</button><span role="status" data-copy-status></span></details>';
+      }, report.diskSizes);
     }
     targetReportData.innerHTML = '<div class="metrics">' +
       (vm ? metric('VM', vm.name || vm.id) + metric('Nœud actuel', vm.node) + metric('État', vmStates[vm.status] ?? vm.status) : '') +
       (report.connectionId ? metric('Identifiant de connexion', report.connectionId) : '') +
-      (report.selectedDisk ? metric('Disque système enregistré', report.selectedDisk.slot + ' · ' + report.selectedDisk.volume) : '') +
+      metric('Taille du disque source', exactDiskSize(sourceSize)) +
+      metric('Taille cible configurée', exactDiskSize(targetSize)) +
+      (migration?.inventory?.observedAt ? metric('Inventaire source reçu', date(migration.inventory.observedAt)) : '') +
+      (report.selectedDisk?.slot ? metric('Disque système enregistré', report.selectedDisk.slot + ' · ' + report.selectedDisk.volume) : '') +
       (report.storage ? metric('Stockage', report.storage.id) + metric('Espace libre', bytes(report.storage.freeBytes)) : '') +
       metric('Heure du relevé', date(report.observedAt)) + '</div>' +
+      '<p class="info-note">' + html(sizeComparison.message) + '</p>' +
+      '<p class="info-note">La taille configurée est fournie par Proxmox. Le précontrôle de l’adaptateur vérifie le périphérique réel et sa GPT.</p>' +
       (report.issues.length ? '<ul>' + report.issues.map(issue => '<li>' + html(issue) + '</li>').join('') + '</ul>' : '') +
       (networkReport ? '<h3>Réseau configuré</h3>' + networkReport : '') +
       (diskReport ? '<h3>Disques sur le stockage cible</h3>' + diskReport : '');
@@ -1708,6 +1866,27 @@ async function loadTargetReport() {
     if (!signal.aborted) targetReportRefresh.disabled = false;
   }
 }
+
+targetReportData.addEventListener('click', async event => {
+  const copy = event.target.closest('[data-copy-binding]');
+  if (!copy) return;
+  const details = copy.closest('details');
+  const preview = details.querySelector('pre');
+  const status = details.querySelector('[data-copy-status]');
+  try {
+    await navigator.clipboard.writeText(preview.textContent);
+    status.textContent = ' Paramètres copiés.';
+  } catch {
+    const selection = window.getSelection();
+    if (selection) {
+      const range = document.createRange();
+      range.selectNodeContents(preview);
+      selection.removeAllRanges();
+      selection.addRange(range);
+    }
+    status.textContent = ' Copie automatique indisponible. Sélectionnez et copiez le texte affiché.';
+  }
+});
 
 targetReportRefresh.addEventListener('click', loadTargetReport);
 targetReportDialog.addEventListener('close', () => {
@@ -1720,6 +1899,12 @@ $('workspace').addEventListener('click', async event => {
   const menu = control.closest('.command-menu');
   if (menu) menu.open = false;
   const action = control.dataset.action;
+  if (action === 'readiness') {
+    readinessMigration = selected;
+    $('readiness-dialog').showModal();
+    loadReadiness();
+    return;
+  }
   if (action === 'inspect-target') {
     inspectedMigration = selected;
     targetReportDialog.showModal();
@@ -1901,5 +2086,6 @@ $('connection-dialog').addEventListener('cancel', event => {
 $('connection-dialog').addEventListener('close', () => $('connection-form').reset());
 showPage();
 reload();
-setInterval(reload, 1600);
+setInterval(pollDashboard, 1600);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) reload(true); });
 setInterval(tick, 250);

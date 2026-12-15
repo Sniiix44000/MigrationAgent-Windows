@@ -209,7 +209,18 @@ class DiskHookTest(unittest.TestCase):
             self.assertEqual(hook.execute(self.config, self.operation), {"verifiedTargetDisk": disk})
             agent = str(Path(self.config["agent"]).resolve())
             self.assertEqual(run.call_args.args, (agent, "gpt-info", "-target", "/dev/test"))
-            for invalid in (dict(ready, diskBytes=size - 512), dict(ready, partitions=[]),
+            run.side_effect = ["status: stopped", json.dumps(dict(ready, diskBytes=size - 512))]
+            with self.assertRaises(hook.HookFailure) as failure:
+                hook.execute(self.config, self.operation)
+            self.assertEqual(failure.exception.code, "disk_size_mismatch")
+            for missing in (None, {}, {"diskBytes": 0}, {"diskBytes": True}):
+                self.operation["migration"]["inventory"] = missing
+                run.side_effect = ["status: stopped", json.dumps(ready)]
+                with self.assertRaises(hook.HookFailure) as failure:
+                    hook.execute(self.config, self.operation)
+                self.assertEqual(failure.exception.code, "source_disk_size_missing")
+            self.operation["migration"]["inventory"] = {"diskBytes": size}
+            for invalid in (dict(ready, partitions=[]),
                             subprocess.CalledProcessError(1, "gpt-info")):
                 with self.subTest(layout=invalid):
                     run.side_effect = ["status: stopped", json.dumps(invalid) if isinstance(invalid, dict) else invalid]

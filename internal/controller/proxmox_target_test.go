@@ -103,6 +103,9 @@ func TestProxmoxTargetReservation(t *testing.T) {
 		(*report.Disks)[0] != (proxmoxDisk{Slot: "scsi0", Volume: "lvm:vm-127-disk-0"}) {
 		t.Fatalf("unexpected adapter disks: %+v", report)
 	}
+	if report.DiskSizes["scsi0"] != 72 << 30 {
+		t.Fatalf("configured disk size missing: %+v", report.DiskSizes)
+	}
 	if nics[0] != (proxmoxNIC{ID: "net0", Bridge: "vmbr0", VLAN: "20", LinkDown: true}) ||
 		nics[1] != (proxmoxNIC{ID: "net2", Bridge: "vmbr1"}) {
 		t.Fatalf("unexpected network interfaces: %+v", nics)

@@ -13,7 +13,75 @@ type migrationGroupInput struct {
 	MigrationIDs []string `json:"migrationIds"`
 }
 
+func (e *Engine) groupCutoverCheck(m *Migration) error {
+	if m == nil {
+		return problem{"la migration n’existe plus"}
+	}
+	if err := permitted(m, "cutover"); err != nil {
+		return err
+	}
+	if !e.simulation && (strings.TrimSpace(m.Procedures.Fence) == "" || strings.TrimSpace(m.Procedures.Validate) == "" || strings.TrimSpace(m.Procedures.Traffic) == "") {
+		return problem{"renseigner les procédures de bascule"}
+	}
+	return nil
+}
+
+type groupReadinessMember struct {
+	ID    string `json:"id"`
+	Name  string `json:"name"`
+	Issue string `json:"issue,omitempty"`
+}
+
 func (e *Engine) registerMigrationGroups(mux *http.ServeMux, accounts map[string]Account, anonymousDemo bool) {
+	mux.HandleFunc("GET /v1/groups/{id}/readiness", func(w http.ResponseWriter, r *http.Request) {
+		a, _ := authenticate(r, accounts, anonymousDemo)
+		if !a.can("cutover") {
+			sendError(w, errForbidden)
+			return
+		}
+		result := struct {
+			Members []groupReadinessMember `json:"members"`
+			Issues  []string               `json:"issues"`
+		}{Members: []groupReadinessMember{}, Issues: []string{}}
+		err := e.store.View(r.Context(), func(s *state) error {
+			group := s.Groups[r.PathValue("id")]
+			if group == nil {
+				return errMissing
+			}
+			for _, id := range group.MigrationIDs {
+				m := s.Migrations[id]
+				member := groupReadinessMember{ID: id, Name: id}
+				if m != nil {
+					member.Name = m.Name
+				}
+				if err := e.groupCutoverCheck(m); err != nil {
+					member.Issue = err.Error()
+				}
+				result.Members = append(result.Members, member)
+				for _, existing := range s.GroupSchedules {
+					if existing.State != "scheduled" {
+						continue
+					}
+					for _, scheduledID := range existing.MigrationIDs {
+						if scheduledID == id {
+							result.Issues = append(result.Issues, member.Name+" : bascule déjà planifiée.")
+							break
+						}
+					}
+				}
+			}
+			if err := e.ready("cutover"); err != nil {
+				result.Issues = append(result.Issues, err.Error())
+			}
+			return nil
+		})
+		if err != nil {
+			sendError(w, err)
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		respond(w, http.StatusOK, result)
+	})
 	mux.HandleFunc("GET /v1/groups", func(w http.ResponseWriter, r *http.Request) {
 		a, _ := authenticate(r, accounts, anonymousDemo)
 		if !a.can("cutover") {
@@ -188,11 +256,8 @@ func (e *Engine) registerMigrationGroups(mux *http.ServeMux, accounts map[string
 				if migration == nil {
 					return problem{"une migration du groupe n’existe plus"}
 				}
-				if err := permitted(migration, "cutover"); err != nil {
+				if err := e.groupCutoverCheck(migration); err != nil {
 					return problem{migration.Name + ": " + err.Error()}
-				}
-				if !e.simulation && (strings.TrimSpace(migration.Procedures.Fence) == "" || strings.TrimSpace(migration.Procedures.Validate) == "" || strings.TrimSpace(migration.Procedures.Traffic) == "") {
-					return problem{migration.Name + ": renseigner les procédures de bascule"}
 				}
 			}
 			if err := e.ready("cutover"); err != nil {
@@ -282,12 +347,10 @@ func (e *Engine) runDueGroupSchedules(s *state, now time.Time) {
 			var refusal error
 			if migration == nil {
 				refusal = problem{"la migration a été supprimée"}
-			} else if err := permitted(migration, "cutover"); err != nil {
+			} else if err := e.groupCutoverCheck(migration); err != nil {
 				refusal = err
 			} else if err := e.ready("cutover"); err != nil {
 				refusal = err
-			} else if !e.simulation && (strings.TrimSpace(migration.Procedures.Fence) == "" || strings.TrimSpace(migration.Procedures.Validate) == "" || strings.TrimSpace(migration.Procedures.Traffic) == "") {
-				refusal = problem{"les procédures de bascule ne sont plus renseignées"}
 			}
 			key := "group-schedule|" + schedule.ID + "|" + migrationID
 			if refusal == nil {

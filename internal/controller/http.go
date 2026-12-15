@@ -244,6 +244,54 @@ func NewHandler(e *Engine, accounts map[string]Account, anonymousDemo bool) http
 		w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": "inventaire-" + report.MigrationID + ".json"}))
 		respond(w, http.StatusOK, report)
 	})
+	mux.HandleFunc("GET /v1/migrations/{id}/readiness", func(w http.ResponseWriter, r *http.Request) {
+		a, _ := authenticate(r, accounts, anonymousDemo)
+		if !a.can("replicate") && !a.can("cutover") {
+			sendError(w, errForbidden)
+			return
+		}
+		var report struct {
+			ObservedAt time.Time            `json:"observedAt"`
+			Operations []operationReadiness `json:"operations"`
+		}
+		report.ObservedAt = time.Now().UTC()
+		err := e.store.View(r.Context(), func(s *state) error {
+			m := s.Migrations[r.PathValue("id")]
+			if m == nil {
+				return errMissing
+			}
+			for _, kind := range []string{"precopy", "rehearsal", "cutover"} {
+				role := "replicate"
+				if kind == "cutover" {
+					role = "cutover"
+				}
+				if !a.can(role) {
+					continue
+				}
+				item := operationReadiness{Kind: kind}
+				if kind == "cutover" {
+					if err := e.groupCutoverCheck(m); err != nil {
+						item.Issue = err.Error()
+					}
+				} else if err := permitted(m, kind); err != nil {
+					item.Issue = err.Error()
+				}
+				if item.Issue == "" {
+					if err := e.ready(kind); err != nil {
+						item.Issue = err.Error()
+					}
+				}
+				report.Operations = append(report.Operations, item)
+			}
+			return nil
+		})
+		if err != nil {
+			sendError(w, err)
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		respond(w, http.StatusOK, report)
+	})
 	mux.HandleFunc("GET /v1/migrations/{id}/target", func(w http.ResponseWriter, r *http.Request) {
 		a, _ := authenticate(r, accounts, anonymousDemo)
 		if e.simulation || (!a.can("replicate") && !a.can("cutover")) {

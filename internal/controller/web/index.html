@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Contrôleur de migration</title>
   <link rel="stylesheet" href="/style.css">
+  <script src="/disk-sizes.js" defer></script>
   <script src="/app.js" defer></script>
 </head>
 <body>
@@ -144,6 +145,8 @@
     <form id="schedule-form">
       <div class="section-head"><h2 id="schedule-title">Planifier une bascule</h2><button type="button" class="close" data-close="schedule-dialog" aria-label="Fermer">×</button></div>
       <p id="schedule-group-name"></p>
+      <div class="section-head"><strong>Préparation du groupe</strong><button id="schedule-readiness-refresh" type="button">Actualiser</button></div>
+      <div id="schedule-readiness" role="status" aria-live="polite"></div>
       <label>Date et heure de Paris<input name="localTime" type="datetime-local" step="60" required></label>
       <label>Décalage UTC<select name="offset" required disabled><option value="">Choisir une date et une heure</option></select></label>
       <p id="schedule-time-help" class="info-note" role="status">Les heures qui n’existent pas lors du passage à l’heure d’été sont refusées. Lors de l’heure répétée, choisissez le décalage voulu.</p>
@@ -159,6 +162,13 @@
     <p id="target-report-status" role="status"></p>
     <div id="target-report-data"></div>
     <button id="target-report-refresh" type="button">Vérifier de nouveau</button>
+  </dialog>
+  <dialog id="readiness-dialog" aria-labelledby="readiness-title">
+    <div class="section-head"><h2 id="readiness-title">Préparation de la migration</h2><button type="button" class="close" data-close="readiness-dialog" aria-label="Fermer">×</button></div>
+    <p id="readiness-status" role="status"></p>
+    <div id="readiness-data"></div>
+    <p class="info-note">Les conditions du contrôleur sont vérifiées ici. Les contrôles des machines et des disques sont exécutés pendant le précontrôle.</p>
+    <button id="readiness-refresh" type="button">Actualiser</button>
   </dialog>
   <dialog id="migration-dialog">
     <form id="migration-form">
@@ -219,7 +229,12 @@
         <label>Pont réseau facultatif<select name="bridge" disabled aria-describedby="proxmox-create-bridge-status"></select></label>
         <p id="proxmox-create-bridge-status" role="status"></p>
         <label>Disque système<select name="storage" disabled aria-describedby="proxmox-create-storage-status"></select></label>
-        <label>Taille exacte du disque source (Gio)<input name="diskGiB" type="number" min="1" max="65536" step="1" required disabled></label>
+        <div id="proxmox-disk-sizing" hidden>
+          <p>Indiquez la taille du disque source entier dans l’une des deux unités.</p>
+          <label>Taille en octets<input id="proxmox-disk-bytes" type="text" inputmode="numeric" required disabled aria-describedby="proxmox-disk-hint"></label>
+          <label>Taille en Gio<input name="diskGiB" type="number" min="1" max="65536" step="1" required disabled aria-describedby="proxmox-disk-hint"></label>
+          <p id="proxmox-disk-hint" role="status"></p>
+        </div>
         <p id="proxmox-create-storage-status" role="status"></p>
       </fieldset>
       <p>La VM sera créée à l’arrêt. Avec un stockage LVM, Proxmox crée un disque SATA vierge et configure le démarrage UEFI. Si vous sélectionnez un pont, le lien de la carte VirtIO sera désactivé.</p>

@@ -33,17 +33,18 @@ func (e *Engine) checkLinkedTarget(ctx context.Context, op Operation) error {
 }
 
 type proxmoxTargetReport struct {
-	TargetName   string          `json:"targetName,omitempty"`
-	ConnectionID string          `json:"connectionId"`
-	ObservedAt   time.Time       `json:"observedAt"`
-	VM           *hypervisorVM   `json:"vm,omitempty"`
-	Storage      *proxmoxStorage `json:"storage,omitempty"`
-	Issues       []string        `json:"issues"`
-	Network      *[]proxmoxNIC   `json:"network,omitempty"`
-	NetworkIssue string          `json:"networkIssue,omitempty"`
-	Disks        *[]proxmoxDisk  `json:"disks,omitempty"`
-	SelectedDisk proxmoxDisk     `json:"selectedDisk,omitzero"`
-	DiskIssue    string          `json:"diskIssue,omitempty"`
+	TargetName   string            `json:"targetName,omitempty"`
+	ConnectionID string            `json:"connectionId"`
+	ObservedAt   time.Time         `json:"observedAt"`
+	VM           *hypervisorVM     `json:"vm,omitempty"`
+	Storage      *proxmoxStorage   `json:"storage,omitempty"`
+	Issues       []string          `json:"issues"`
+	Network      *[]proxmoxNIC     `json:"network,omitempty"`
+	NetworkIssue string            `json:"networkIssue,omitempty"`
+	Disks        *[]proxmoxDisk    `json:"disks,omitempty"`
+	DiskSizes    map[string]uint64 `json:"diskSizes,omitempty"`
+	SelectedDisk proxmoxDisk       `json:"selectedDisk,omitzero"`
+	DiskIssue    string            `json:"diskIssue,omitempty"`
 }
 
 type proxmoxDisk struct {
@@ -67,6 +68,55 @@ type proxmoxNIC struct {
 var proxmoxNICKey = regexp.MustCompile(`^net[0-9]+$`)
 var proxmoxDiskSlot = regexp.MustCompile(`^(sata|scsi|virtio)[0-9]+$`)
 var proxmoxOwnedVolume = regexp.MustCompile(`^[A-Za-z0-9_.-]+:vm-([0-9]+)-disk-[0-9]+$`)
+
+// Proxmox reports configured sizes in binary units. Missing or invalid sizes
+// remain unknown; the physical device is checked by the site adapter.
+func proxmoxConfiguredSize(raw json.RawMessage) (uint64, bool) {
+	var setting string
+	if json.Unmarshal(raw, &setting) != nil {
+		return 0, false
+	}
+	fields := strings.Split(setting, ",")
+	var size string
+	var found bool
+	for _, field := range fields[1:] {
+		key, value, ok := strings.Cut(field, "=")
+		if ok && key == "size" {
+			if found {
+				return 0, false
+			}
+			found = true
+			size = value
+		}
+	}
+	if size == "" {
+		return 0, false
+	}
+	var multiplier uint64 = 1
+	switch size[len(size)-1] {
+	case 'K':
+		multiplier = 1 << 10
+	case 'M':
+		multiplier = 1 << 20
+	case 'G':
+		multiplier = 1 << 30
+	case 'T':
+		multiplier = 1 << 40
+	}
+	if multiplier != 1 {
+		size = size[:len(size)-1]
+	}
+	for _, c := range size {
+		if c < '0' || c > '9' {
+			return 0, false
+		}
+	}
+	n, err := strconv.ParseUint(size, 10, 64)
+	if err != nil || n == 0 || n > ^uint64(0)/multiplier {
+		return 0, false
+	}
+	return n * multiplier, true
+}
 
 func readProxmoxVMConfig(ctx context.Context, client *http.Client, endpoint string, credentials Credentials, target ProxmoxTarget) (map[string]json.RawMessage, error) {
 	var response struct {
@@ -165,6 +215,12 @@ func (e *Engine) inspectTarget(ctx context.Context, migration Migration, include
 	} else {
 		disks := proxmoxAdapterDisks(config, target.VMID, migration.Storage)
 		report.Disks = &disks
+		report.DiskSizes = make(map[string]uint64)
+		for _, disk := range disks {
+			if size, ok := proxmoxConfiguredSize(config[disk.Slot]); ok {
+				report.DiskSizes[disk.Slot] = size
+			}
+		}
 		if hasDisk && !slices.Contains(disks, target.Disk) {
 			report.DiskIssue = "Le disque système enregistré n’est plus rattaché à son emplacement sur le stockage cible."
 		}

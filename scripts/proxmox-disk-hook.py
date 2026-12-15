@@ -205,8 +205,15 @@ def check_prepared_disk(agent, device, partition, migration):
         ):
             raise ValueError("configured system partition is absent")
         source_size = (migration.get("inventory") or {}).get("diskBytes")
-        if source_size and layout["diskBytes"] != source_size:
-            raise ValueError("target GPT size differs from the source disk size")
+        if type(source_size) is not int or source_size <= 0:
+            raise HookFailure("source_disk_size_missing", "source disk size is unavailable")
+        target_size = layout["diskBytes"]
+        if type(target_size) is not int or target_size <= 0:
+            raise ValueError("target disk size is invalid")
+        if target_size != source_size:
+            raise HookFailure("disk_size_mismatch", "target disk size differs from source disk size")
+    except HookFailure:
+        raise
     except (KeyError, OSError, TypeError, ValueError, subprocess.SubprocessError) as failure:
         raise HookFailure("disk_unprepared", "target GPT or system partition is not prepared") from failure
 

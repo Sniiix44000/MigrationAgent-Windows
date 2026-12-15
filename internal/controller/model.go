@@ -30,6 +30,11 @@ type Migration struct {
 	ActiveJob          string            `json:"activeJob,omitempty"`
 }
 
+type operationReadiness struct {
+	Kind  string `json:"kind"`
+	Issue string `json:"issue,omitempty"`
+}
+
 // ProxmoxTarget identifies a VM across the nodes of one connection and optionally its system disk.
 type ProxmoxTarget struct {
 	ConnectionID string      `json:"connectionId"`
