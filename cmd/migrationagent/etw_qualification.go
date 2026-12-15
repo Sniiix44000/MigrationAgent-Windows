@@ -185,7 +185,10 @@ func runETWQualification(ctx context.Context, args []string, stdout, stderr io.W
 	if *labCompare {
 		report.Scope = "disk"
 		report.Geometry = &etwComparisonGeometry{Size: m.DiskSize}
-		report.QualificationBlockers = etwQualificationBlockers(m)
+		// A flag in the candidate map cannot substitute for an observer report.
+		observed := m
+		observed.IdentityVerified = false
+		report.QualificationBlockers = etwLabQualificationBlockers(observed)
 		if partitionCompare {
 			report.Scope = "partition"
 			report.Geometry = &etwComparisonGeometry{DiskOffset: *partitionOffset, Size: *partitionSize}
@@ -195,6 +198,10 @@ func runETWQualification(ctx context.Context, args []string, stdout, stderr io.W
 	reason := validateETWMap(m, *diskID, *baseSnapshot, *finalSnapshot)
 	if *labCompare {
 		reason = validateETWMapStructure(m, *diskID, *baseSnapshot, *finalSnapshot)
+	} else if reason == "" {
+		// These flags are assertions inside an editable JSON map, not independent
+		// evidence of ETW completeness or continuity across generations.
+		reason = "ETW completeness and generation continuity are not independently established; full scan required"
 	}
 	if reason == "" && *captureEvidence != "" {
 		assessment, evidenceErr := assessETWCaptureEvidence(*captureEvidence, m, *report.Geometry)
@@ -206,7 +213,7 @@ func runETWQualification(ctx context.Context, args []string, stdout, stderr io.W
 			// Only the separate observed guarantee changes the lab blockers.
 			observed := m
 			observed.IdentityVerified = true
-			report.QualificationBlockers = etwQualificationBlockers(observed)
+			report.QualificationBlockers = etwLabQualificationBlockers(observed)
 			if partitionCompare {
 				report.QualificationBlockers = append(report.QualificationBlockers, "partition comparison does not cover the whole disk")
 			}
@@ -320,6 +327,14 @@ func buildETWMap(ctx context.Context, etlPath, manifestPath, outputPath string) 
 	if err := rejectETWOutputCollision(etlPath, manifestPath, outputPath); err != nil {
 		return err
 	}
+	// Avoid an expensive ETL export when publication is already impossible.
+	// publishFile performs the exclusive check again when it publishes.
+	if _, err := os.Lstat(outputPath); !errors.Is(err, os.ErrNotExist) {
+		if err != nil {
+			return fmt.Errorf("check ETW map output: %w", err)
+		}
+		return fmt.Errorf("ETW map output already exists: %s", outputPath)
+	}
 	manifestData, err := os.ReadFile(manifestPath)
 	if err != nil {
 		return err
@@ -406,11 +421,18 @@ func buildETWMap(ctx context.Context, etlPath, manifestPath, outputPath string) 
 	if fmt.Sprintf("%x", h.Sum(nil)) != traceHash {
 		return errors.New("ETL trace changed while exporting candidates")
 	}
+	return publishETWMap(outputPath, result)
+}
+
+func publishETWMap(outputPath string, result etwQualificationMap) error {
 	encoded, err := json.MarshalIndent(result, "", "  ")
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(outputPath, append(encoded, '\n'), 0600)
+	return publishFile(outputPath, func(file *os.File) error {
+		_, err := file.Write(append(encoded, '\n'))
+		return err
+	})
 }
 
 func collectETWCandidates(input io.Reader, manifest etwDiskManifest) ([]etwBlockRange, time.Time, time.Time, uint64, uint64, error) {
@@ -435,7 +457,10 @@ func collectETWCandidates(input io.Reader, manifest etwDiskManifest) ([]etwBlock
 		if timestamp.After(last) {
 			last = timestamp
 		}
-		fields := event.fields()
+		fields, err := event.fields()
+		if err != nil {
+			return err
+		}
 		if !isDiskMutation(event.System.EventID, event.System.Opcode, fields) {
 			return nil
 		}
@@ -508,12 +533,19 @@ func walkETWEvents(input io.Reader, visit func(tracerptEvent) error) error {
 	}
 }
 
-func (event tracerptEvent) fields() map[string]string {
+func (event tracerptEvent) fields() (map[string]string, error) {
 	fields := make(map[string]string, len(event.EventData.Data))
 	for _, field := range event.EventData.Data {
-		fields[normalizeETWField(field.Name)] = strings.TrimSpace(field.Value)
+		key, value := normalizeETWField(field.Name), strings.TrimSpace(field.Value)
+		switch key {
+		case "disknumber", "byteoffset", "offset", "transfercount", "transfersize", "size", "operation":
+			if previous, exists := fields[key]; exists && previous != value {
+				return nil, fmt.Errorf("conflicting ETW field %s", key)
+			}
+		}
+		fields[key] = value
 	}
-	return fields
+	return fields, nil
 }
 
 func rejectETWOutputCollision(etlPath, manifestPath, outputPath string) error {
@@ -548,27 +580,48 @@ func normalizeETWField(name string) string {
 }
 
 func parseEventUint(fields map[string]string, names ...string) (uint64, error) {
+	var result uint64
+	found := false
+	seen := make(map[string]bool, len(names))
 	for _, name := range names {
-		if value, ok := fields[normalizeETWField(name)]; ok {
-			n, err := strconv.ParseUint(strings.TrimSpace(value), 0, 64)
-			if err == nil {
-				return n, nil
-			}
+		key := normalizeETWField(name)
+		if seen[key] {
+			continue
 		}
+		seen[key] = true
+		if value, ok := fields[key]; ok {
+			n, err := strconv.ParseUint(strings.TrimSpace(value), 0, 64)
+			if err != nil {
+				return 0, fmt.Errorf("invalid field %s: %w", key, err)
+			}
+			if found && result != n {
+				return 0, errors.New("conflicting ETW numeric fields")
+			}
+			result, found = n, true
+		}
+	}
+	if found {
+		return result, nil
 	}
 	return 0, errors.New("field not found")
 }
 
 func isDiskMutation(id uint16, opcode uint8, fields map[string]string) bool {
+	// An operation label must never suppress the documented write event.
+	if id == 11 {
+		return true
+	}
 	if v := strings.ToLower(strings.TrimSpace(fields["operation"])); v != "" {
 		return v == "write" || strings.Contains(v, "write ") || strings.Contains(v, "flush")
 	}
 	// DiskIo_TypeGroup1 uses event IDs 10=Read and 11=Write. Kernel-Disk
 	// payloads commonly have opcode 0, so classifying by opcode would be unsafe.
 	_ = opcode
-	return id == 11
+	return false
 }
 
+// validateETWMap checks the map's internal assertions; a successful result is
+// not independent proof of ETW completeness or generation continuity.
 func validateETWMap(m etwQualificationMap, diskID, baseSnapshot, finalSnapshot string) string {
 	if reason := validateETWMapStructure(m, diskID, baseSnapshot, finalSnapshot); reason != "" {
 		return reason
@@ -594,6 +647,14 @@ func etwQualificationBlockers(m etwQualificationMap) []string {
 	}
 	if !m.Complete {
 		blockers = append(blockers, "ETW session is incomplete")
+	}
+	return blockers
+}
+
+func etwLabQualificationBlockers(m etwQualificationMap) []string {
+	blockers := etwQualificationBlockers(m)
+	if m.Complete {
+		blockers = append(blockers, "ETW completeness and generation continuity are not independently established")
 	}
 	return blockers
 }

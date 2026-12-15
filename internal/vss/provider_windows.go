@@ -191,6 +191,13 @@ func snapshotDirectory(state string) (string, error) {
 
 // RemoveOwnedSnapshotsAt removes only the IDs recorded in the specified agent state.
 func RemoveOwnedSnapshotsAt(ctx context.Context, state string) error {
+	return removeOwnedSnapshotsAt(ctx, state, func(ctx context.Context, id string) error {
+		_, err := runShadow(ctx, "Remove-MigrationShadow", id)
+		return err
+	})
+}
+
+func removeOwnedSnapshotsAt(ctx context.Context, state string, remove func(context.Context, string) error) error {
 	directory, err := snapshotDirectory(state)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -202,19 +209,26 @@ func RemoveOwnedSnapshotsAt(ctx context.Context, state string) error {
 	if err != nil {
 		return err
 	}
+	var cleanupErrors []error
 	for _, file := range files {
+		if err := ctx.Err(); err != nil {
+			return errors.Join(append(cleanupErrors, err)...)
+		}
 		id := file.Name()
 		if !file.Type().IsRegular() || !shadowIDPattern.MatchString(id) {
 			continue
 		}
-		if _, err = runShadow(ctx, "Remove-MigrationShadow", id); err != nil {
-			return err
+		if err = remove(ctx, id); err != nil {
+			cleanupErrors = append(cleanupErrors, fmt.Errorf("delete owned VSS snapshot %s: %w", id, err))
+			continue
 		}
 		if err = os.Remove(filepath.Join(directory, id)); err != nil {
-			return err
+			if !errors.Is(err, os.ErrNotExist) {
+				cleanupErrors = append(cleanupErrors, fmt.Errorf("delete ownership record %s: %w", id, err))
+			}
 		}
 	}
-	return nil
+	return errors.Join(cleanupErrors...)
 }
 
 func runShadow(ctx context.Context, command, argument string) (string, error) {

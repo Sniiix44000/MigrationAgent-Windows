@@ -3,9 +3,82 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
+	"os"
+	"path/filepath"
 	"testing"
+	"time"
 )
+
+func TestLabProgressMarkerFollowsFirstMiB(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "base.raw.progress")
+	w := &labProgressWriter{writer: io.Discard, marker: marker}
+	chunk := make([]byte, 512<<10)
+	if _, err := w.Write(chunk); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("marker appeared before one MiB: %v", err)
+	}
+	if _, err := w.Write(chunk); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(marker); err != nil || !info.IsDir() {
+		t.Fatalf("marker missing after one MiB: %v", err)
+	}
+	if _, err := w.Write(chunk); err != nil {
+		t.Fatalf("second write retried marker creation: %v", err)
+	}
+	duplicate := &labProgressWriter{writer: io.Discard, marker: marker}
+	if _, err := duplicate.Write(make([]byte, 1<<20)); err == nil {
+		t.Fatal("existing progress marker was reused")
+	}
+}
+
+func TestLabInterruptionWaitTimesOutOrCancels(t *testing.T) {
+	if err := waitLabCaptureInterruption(context.Background(), time.Millisecond); err == nil {
+		t.Fatal("probe wait did not time out")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := waitLabCaptureInterruption(ctx, time.Hour); !errors.Is(err, context.Canceled) {
+		t.Fatalf("probe wait did not honor cancellation: %v", err)
+	}
+}
+
+func TestLabProgressMarkerRequiresWholeDisk(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	code := runCopy(context.Background(), []string{"capture", "-volume", "F", "-output", filepath.Join(t.TempDir(), "image.raw"), "-lab-progress-marker"}, &stdout, &stderr)
+	if code != 2 {
+		t.Fatalf("progress marker without whole-disk probe returned %d: %s", code, &stderr)
+	}
+}
+
+func TestLabProgressWriterStopsWhenProbeEnds(t *testing.T) {
+	stop := errors.New("probe ended")
+	dir := t.TempDir()
+	output, marker := filepath.Join(dir, "base.raw"), filepath.Join(dir, "marker")
+	var w *labProgressWriter
+	err := publishFile(output, func(file *os.File) error {
+		w = &labProgressWriter{writer: file, marker: marker, afterMark: func() error { return stop }}
+		_, err := w.Write(make([]byte, 1<<20))
+		return err
+	})
+	if !errors.Is(err, stop) {
+		t.Fatalf("probe end was not propagated: %v", err)
+	}
+	if w.bytes != 1<<20 || !w.marked {
+		t.Fatalf("unexpected probe state: %d bytes, marked=%v", w.bytes, w.marked)
+	}
+	if _, err := os.Stat(output); !os.IsNotExist(err) {
+		t.Fatalf("probe published a complete image: %v", err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 1 || entries[0].Name() != "marker" {
+		t.Fatalf("probe left unexpected output files: %v, %v", entries, err)
+	}
+}
 
 type labTestImage []byte
 

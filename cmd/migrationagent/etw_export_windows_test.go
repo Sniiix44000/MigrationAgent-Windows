@@ -3,8 +3,10 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 )
@@ -25,8 +27,25 @@ func TestETWExportExistingTraceUTC(t *testing.T) {
 	// literal PowerShell path handling without treating user paths as code.
 	dir := t.TempDir()
 	alias := filepath.Join(dir, "trace [$it's].etl")
-	if err := os.Link(trace, alias); err != nil {
+	source, err := os.Open(trace)
+	if err != nil {
 		t.Fatal(err)
+	}
+	destination, err := os.Create(alias)
+	if err != nil {
+		source.Close()
+		t.Fatal(err)
+	}
+	_, copyErr := io.Copy(destination, source)
+	closeErr := destination.Close()
+	if err := source.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if copyErr != nil {
+		t.Fatal(copyErr)
+	}
+	if closeErr != nil {
+		t.Fatal(closeErr)
 	}
 	output := filepath.Join(dir, "map.json")
 	if err := buildETWMap(ctx, alias, manifest, output); err != nil {
@@ -42,6 +61,20 @@ func TestETWExportExistingTraceUTC(t *testing.T) {
 	}
 	if m.EventTimeSource != "Get-WinEvent/ETL/ToXml" || m.TraceHeader == nil || m.IdentityVerified || m.Complete || m.EventsSeen == 0 {
 		t.Fatalf("unexpected replay: %+v", m)
+	}
+	if reference := os.Getenv("MIGRATION_ETW_TEST_MAP"); reference != "" {
+		data, err := os.ReadFile(reference)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var expected etwQualificationMap
+		if err := json.Unmarshal(data, &expected); err != nil {
+			t.Fatal(err)
+		}
+		if m.TraceSHA256 != expected.TraceSHA256 || !reflect.DeepEqual(m.Writes, expected.Writes) {
+			t.Fatalf("trace hash or candidate blocks differ from preserved map: got %d blocks, expected %d", len(m.Writes), len(expected.Writes))
+		}
+		t.Logf("replayed %d candidate blocks from the preserved trace", len(m.Writes))
 	}
 	first, _ := time.Parse(time.RFC3339Nano, m.StartUTC)
 	last, _ := time.Parse(time.RFC3339Nano, m.EndUTC)

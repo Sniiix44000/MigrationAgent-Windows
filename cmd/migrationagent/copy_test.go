@@ -51,3 +51,38 @@ func TestDeltaCommands(t *testing.T) {
 		t.Fatal("existing output was accepted")
 	}
 }
+
+func TestPublishFileCleansUpAfterWriteFailureAndCompetingOutput(t *testing.T) {
+	for _, competing := range []bool{false, true} {
+		t.Run(map[bool]string{false: "write failure", true: "competing output"}[competing], func(t *testing.T) {
+			dir := t.TempDir()
+			output := filepath.Join(dir, "image.raw")
+			writeFailure := errors.New("capture failed")
+			err := publishFile(output, func(file *os.File) error {
+				if _, err := file.WriteString("partial capture"); err != nil {
+					return err
+				}
+				if competing {
+					return os.WriteFile(output, []byte("other output"), 0600)
+				}
+				return writeFailure
+			})
+			if err == nil || (!competing && !errors.Is(err, writeFailure)) {
+				t.Fatalf("expected failure, got %v", err)
+			}
+			entries, err := os.ReadDir(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !competing && len(entries) != 0 {
+				t.Fatalf("failed capture left files: %v", entries)
+			}
+			if competing {
+				data, err := os.ReadFile(output)
+				if err != nil || string(data) != "other output" || len(entries) != 1 {
+					t.Fatalf("competing output or cleanup incorrect: %q, %v, %v", data, entries, err)
+				}
+			}
+		})
+	}
+}

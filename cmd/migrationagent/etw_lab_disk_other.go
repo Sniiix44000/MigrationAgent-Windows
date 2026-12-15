@@ -8,6 +8,6 @@ import (
 	"io"
 )
 
-func captureLabWholeDisk(ctx context.Context, volume, output string, allocation bool, stdout, stderr io.Writer) error {
+func captureLabWholeDisk(ctx context.Context, volume, output string, allocation, progress bool, stdout, stderr io.Writer) error {
 	return errors.New("lab whole-disk capture requires Windows")
 }

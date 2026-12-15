@@ -6,9 +6,57 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"time"
 
 	"migrationagent-windows/internal/replication"
 )
+
+func waitLabCaptureInterruption(ctx context.Context, timeout time.Duration) error {
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return errors.New("lab capture progress probe timed out without interruption")
+	}
+}
+
+// labProgressWriter signals the first MiB actually accepted by the image
+// writer. The exclusive marker belongs to this lab run and is not removed on
+// interruption, so an external supervisor can distinguish progress from a
+// merely created zero-length temporary file.
+type labProgressWriter struct {
+	writer    io.Writer
+	marker    string
+	bytes     int64
+	marked    bool
+	afterMark func() error
+}
+
+func (w *labProgressWriter) Write(p []byte) (int, error) {
+	n, err := w.writer.Write(p)
+	if err != nil {
+		return n, err
+	}
+	if n != len(p) {
+		return n, io.ErrShortWrite
+	}
+	w.bytes += int64(n)
+	if !w.marked && w.bytes >= 1<<20 {
+		if err := os.Mkdir(w.marker, 0700); err != nil {
+			return n, fmt.Errorf("create lab progress marker: %w", err)
+		}
+		w.marked = true
+		if w.afterMark != nil {
+			if err := w.afterMark(); err != nil {
+				return n, err
+			}
+		}
+	}
+	return n, nil
+}
 
 // labDiskView reads every disk byte. Only the NTFS partition is frozen by VSS;
 // gaps, GPT and other partitions come from the physical handle. This composite

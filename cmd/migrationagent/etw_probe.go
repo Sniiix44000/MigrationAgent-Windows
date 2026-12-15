@@ -211,7 +211,10 @@ func correlateETWProbe(ctx context.Context, capture etwProbeCapture, input io.Re
 		if err != nil || !strings.HasSuffix(event.System.TimeCreated.SystemTime, "Z") {
 			return errors.New("ETW write has no usable UTC timestamp")
 		}
-		fields := event.fields()
+		fields, err := event.fields()
+		if err != nil {
+			return err
+		}
 		disk, err := parseEventUint(fields, "disknumber")
 		if err != nil || disk > uint64(^uint32(0)) {
 			return errors.New("ETW write has no usable disk number")

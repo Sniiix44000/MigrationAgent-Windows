@@ -18,7 +18,15 @@ import (
 	"migrationagent-windows/internal/winps"
 )
 
-func captureLabWholeDisk(ctx context.Context, drive, output string, allocation bool, stdout, stderr io.Writer) error {
+func captureLabWholeDisk(ctx context.Context, drive, output string, allocation, progress bool, stdout, stderr io.Writer) error {
+	if progress {
+		if _, err := os.Lstat(output + ".progress"); !errors.Is(err, os.ErrNotExist) {
+			if err != nil {
+				return fmt.Errorf("check lab progress marker: %w", err)
+			}
+			return errors.New("lab progress marker already exists")
+		}
+	}
 	volume, err := vss.VolumePathForDrive(drive)
 	if err != nil {
 		return err
@@ -109,7 +117,15 @@ if ($disk.IsBoot -or $disk.IsSystem -or $partition.IsBoot -or $partition.IsSyste
 				}
 				result.AllocationBitmap = &bitmap
 			}
-			if err := replication.Copy(ctx, file, labDiskView{disk: disk, snapshot: frozen, offset: g.Offset, size: g.Size}); err != nil {
+			var destination io.Writer = file
+			if progress {
+				destination = &labProgressWriter{writer: file, marker: output + ".progress", afterMark: func() error {
+					// The probe never completes an image: pause with VSS open until
+					// interrupted, or fail and clean up if the supervisor misses it.
+					return waitLabCaptureInterruption(ctx, 30*time.Second)
+				}}
+			}
+			if err := replication.Copy(ctx, destination, labDiskView{disk: disk, snapshot: frozen, offset: g.Offset, size: g.Size}); err != nil {
 				return err
 			}
 			image := &localImage{File: file, size: g.DiskBytes}

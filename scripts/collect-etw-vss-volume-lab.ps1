@@ -7,11 +7,26 @@ param(
     [switch]$WholeDisk,
     [switch]$AllocationBitmaps,
     [switch]$WatchIdentity,
+    [switch]$TraceInterruptionProbe,
+    [switch]$CaptureInterruptionProbe,
+    [switch]$TraceStopAfterBaseProbe,
     [ValidateSet('overwrite', 'ntfs-matrix', 'ntfs-reuse')][string]$Workload = 'overwrite'
 )
 
 $ErrorActionPreference = 'Stop'
 if ($AllocationBitmaps -and !$WholeDisk) { throw 'Allocation bitmaps currently require the whole-disk lab mode.' }
+if ($TraceInterruptionProbe -and ($TraceStopAfterBaseProbe -or $WatchIdentity -or $AllocationBitmaps -or $Workload -ne 'overwrite')) {
+    throw 'The trace interruption probe requires overwrite workload, without identity observer or allocation bitmaps.'
+}
+if ($CaptureInterruptionProbe -and ($TraceInterruptionProbe -or $TraceStopAfterBaseProbe -or $WatchIdentity -or $AllocationBitmaps -or $Workload -ne 'overwrite')) {
+    throw 'The capture interruption probe requires overwrite workload, without other probes, identity observer or allocation bitmaps.'
+}
+if ($CaptureInterruptionProbe -and !$WholeDisk) {
+    throw 'The capture interruption probe requires whole-disk mode and its bounded progress marker.'
+}
+if ($TraceStopAfterBaseProbe -and (!$WholeDisk -or $WatchIdentity -or $AllocationBitmaps -or $Workload -ne 'overwrite')) {
+    throw 'The post-base trace-stop probe requires whole-disk overwrite mode without other probes, identity observer or allocation bitmaps.'
+}
 $agentPath = (Get-Item -LiteralPath $Agent).FullName
 $output = Get-Item -LiteralPath $OutputDirectory
 if (!$output.PSIsContainer -or $output.FullName -notmatch '^[A-Za-z]:\\') {
@@ -29,10 +44,15 @@ if ($volume.FileSystem -ne 'NTFS' -or !$volume.UniqueId -or !$disk.UniqueId -or 
     throw 'The lab disk requires NTFS and a readable disk identity and geometry.'
 }
 $imageSize = if ($WholeDisk) { [long]$disk.Size } else { [long]$partition.Size }
-if ((Get-Volume -Partition $target).SizeRemaining -lt (2 * $imageSize + 1GB)) {
-    $required = 2 * $imageSize + 1GB
+if ($TraceInterruptionProbe -and (Get-Volume -Partition $target).SizeRemaining -lt 1GB) {
+    throw 'The trace interruption probe requires at least 1 GiB free for its trace and diagnostics.'
+}
+if (!$TraceInterruptionProbe) {
+    $required = if ($CaptureInterruptionProbe -or $TraceStopAfterBaseProbe) { $imageSize + 1GB } else { 2 * $imageSize + 1GB }
     $available = (Get-Volume -Partition $target).SizeRemaining
-    throw ('Output volume needs {0:N2} GiB free; available: {1:N2} GiB. Keep previous results and choose another output disk or free space before retrying.' -f ($required / 1GB), ($available / 1GB))
+    if ($available -lt $required) {
+        throw ('Output volume needs {0:N2} GiB free; available: {1:N2} GiB. Keep previous results and choose another output disk or free space before retrying.' -f ($required / 1GB), ($available / 1GB))
+    }
 }
 
 $runId = 'etw-vss-volume-' + [guid]::NewGuid().ToString('N')
@@ -61,6 +81,9 @@ $evidence = [ordered]@{
     identityWatch = $null
     imageScope = $(if ($WholeDisk) { 'disk' } else { 'partition' })
     workload = $Workload
+    traceInterruptionProbe = [bool]$TraceInterruptionProbe
+    captureInterruptionProbe = [bool]$CaptureInterruptionProbe
+    traceStopAfterBaseProbe = [bool]$TraceStopAfterBaseProbe
     allocationBitmaps = [bool]$AllocationBitmaps
     workloadOperations = @()
     observations = @()
@@ -133,6 +156,17 @@ function Invoke-LabNative {
         throw "$Name failed with exit code $code. Inspect $diagnostic."
     }
     return $result
+}
+
+function Assert-LabTraceRunning {
+    param([string]$Stage)
+    try {
+        $null = Invoke-LabNative 'logman.exe' @('query', $session, '-ets') "trace-check-$Stage"
+    } catch {
+        $evidence['traceCheckFailure'] = $_.Exception.Message
+        Save-LabEvidence
+        throw
+    }
 }
 
 function ConvertTo-LabProcessArgument([string]$Value) {
@@ -227,18 +261,40 @@ try {
 
     $null = Invoke-LabNative 'logman.exe' @('start', $session, '-ets', '-o', $trace, '-p', 'Microsoft-Windows-Kernel-Disk', '0xffffffffffffffff', '0xff', '-bs', '64', '-nb', '64', '256', '-ft', '1') 'trace-start'
     $sessionStarted = $true
+    Assert-LabTraceRunning 'started'
     $evidence.phase = 'tracing'
     Save-LabEvidence
+    if ($TraceInterruptionProbe) {
+        # This mode cannot capture or compare images: it leaves time for an
+        # external supervisor to interrupt the real collector after ETW starts.
+        Start-Sleep -Seconds 60
+        Assert-LabTraceRunning 'probe'
+        throw 'Trace interruption probe ended without an external interruption; no image was captured.'
+    }
     Start-Sleep -Seconds 2
     Assert-LabIdentity 'before-base-capture'
     $evidence.baseStartedUtc = [DateTime]::UtcNow.ToString('o')
     $captureOptions = @()
     if ($WholeDisk) { $captureOptions += '-lab-whole-disk' }
+    if ($CaptureInterruptionProbe -and $WholeDisk) { $captureOptions += '-lab-progress-marker' }
     if ($AllocationBitmaps) { $captureOptions += '-lab-allocation-bitmap' }
     $first = (Invoke-LabNative $agentPath (@('capture', '-volume', $LabDrive, '-output', $base) + $captureOptions) 'base-capture' | Out-String) | ConvertFrom-Json
+    if ($CaptureInterruptionProbe) {
+        throw 'Capture interruption probe ended without an external interruption; no second image was captured.'
+    }
     $evidence.baseCapture = $first
     $evidence.baseCompletedUtc = [DateTime]::UtcNow.ToString('o')
     Assert-LabIdentity 'after-base-capture'
+
+    if ($TraceStopAfterBaseProbe) {
+        # A supervisor can interrupt ETW after the first real VSS capture.
+        # Never proceed to a second image in this fault-injection mode.
+        $evidence.phase = 'base-capture-completed'
+        Save-LabEvidence
+        Start-Sleep -Seconds 30
+        Assert-LabTraceRunning 'after-base-probe'
+        throw 'Post-base trace-stop probe ended; no second image was captured.'
+    }
 
     $stream = [IO.File]::Open($fixture, 'Open', 'Write', 'None')
     try {
@@ -280,6 +336,9 @@ try {
         }
     }
 
+    # A missing session must abort before another expensive image. This
+    # point-in-time query is not proof of continuous collection or identity.
+    Assert-LabTraceRunning 'before-final'
     Assert-LabIdentity 'before-final-capture'
     $evidence.finalStartedUtc = [DateTime]::UtcNow.ToString('o')
     $second = (Invoke-LabNative $agentPath (@('capture', '-volume', $LabDrive, '-output', $current) + $captureOptions) 'final-capture' | Out-String) | ConvertFrom-Json

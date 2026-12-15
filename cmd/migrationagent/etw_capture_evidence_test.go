@@ -55,6 +55,13 @@ func TestETWCaptureEvidenceChecks(t *testing.T) {
 		{"disk identity", func(e *etwCaptureEvidence, _ *etwQualificationMap, _ *etwComparisonGeometry) {
 			e.Observations[2].DiskID = "other"
 		}},
+		{"trace computer differs", func(_ *etwCaptureEvidence, m *etwQualificationMap, _ *etwComparisonGeometry) {
+			m.ComputerName = "OTHER-HOST"
+		}},
+		{"trace disk number differs", func(_ *etwCaptureEvidence, m *etwQualificationMap, _ *etwComparisonGeometry) {
+			n := uint32(2)
+			m.DiskNumber = &n
+		}},
 		{"disk number", func(e *etwCaptureEvidence, _ *etwQualificationMap, _ *etwComparisonGeometry) {
 			n := int64(2)
 			e.Observations[2].DiskNumber = &n
@@ -126,6 +133,17 @@ func TestETWCaptureEvidenceChecks(t *testing.T) {
 				t.Fatalf("invalid evidence accepted: %+v, %v", got, err)
 			}
 		})
+	}
+}
+
+func TestETWCaptureEvidenceAcceptsMatchingTraceIdentity(t *testing.T) {
+	e, m, g := validETWCaptureEvidence()
+	n := uint32(1)
+	m.DiskNumber = &n
+	m.ComputerName = "lab"
+	got, err := validateETWCaptureEvidence(e, m, g, etwCaptureAssessment{})
+	if err != nil || !got.Valid {
+		t.Fatalf("matching trace identity rejected: %+v, %v", got, err)
 	}
 }
 

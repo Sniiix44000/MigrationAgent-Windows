@@ -76,6 +76,52 @@ func TestETWPartitionComparisonIsLabOnly(t *testing.T) {
 	}
 }
 
+func TestETWSelfDeclaredCompletenessCannotQualify(t *testing.T) {
+	dir := t.TempDir()
+	mapPath := filepath.Join(dir, "map.json")
+	m := validETWMap() // Claims complete, identity verified and zero losses.
+	data, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(mapPath, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"-base", filepath.Join(dir, "missing-base.raw"), "-current", filepath.Join(dir, "missing-final.raw"), "-map", mapPath, "-disk-id", m.DiskID, "-base-snapshot", m.BaseSnapshot, "-final-snapshot", m.FinalSnapshot}
+	var out, stderr bytes.Buffer
+	if code := runETWQualification(context.Background(), args, &out, &stderr); code != 1 {
+		t.Fatalf("self-declared ETW map returned %d: %s %s", code, &out, &stderr)
+	}
+	var report etwQualificationReport
+	if err := json.Unmarshal(out.Bytes(), &report); err != nil {
+		t.Fatal(err)
+	}
+	if report.Qualified || report.LabMatch != nil || !strings.Contains(report.Reason, "not independently established") || report.Result.BaseBytesRead != 0 || report.Result.CurrentBytesRead != 0 {
+		t.Fatalf("unproven ETW map qualified or images were read: %+v", report)
+	}
+	base := make([]byte, m.DiskSize)
+	if err := os.WriteFile(args[1], base, 0600); err != nil {
+		t.Fatal(err)
+	}
+	base[0] = 1
+	if err := os.WriteFile(args[3], base, 0600); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	stderr.Reset()
+	if code := runETWQualification(context.Background(), append(args, "-lab-compare"), &out, &stderr); code != 0 {
+		t.Fatalf("lab comparison returned %d: %s %s", code, &out, &stderr)
+	}
+	report = etwQualificationReport{}
+	if err := json.Unmarshal(out.Bytes(), &report); err != nil {
+		t.Fatal(err)
+	}
+	blockers := strings.Join(report.QualificationBlockers, "; ")
+	if report.Qualified || report.LabMatch == nil || !*report.LabMatch || !strings.Contains(blockers, "identity was not verified") || !strings.Contains(blockers, "not independently established") {
+		t.Fatalf("lab result lost its qualification blocker: %+v", report)
+	}
+}
+
 func validETWMap() etwQualificationMap {
 	return etwQualificationMap{
 		Version: 1, Provider: "windows-etw-diskio", DiskID: "disk-guid-001",
@@ -85,6 +131,51 @@ func validETWMap() etwQualificationMap {
 		Complete: true, BlockSize: 1 << 20, DiskSize: 2 << 20,
 		TraceHeader: &etwTraceMetadata{Source: "OpenTraceW/TRACE_LOGFILE_HEADER", StartUTC: "2026-12-03T10:00:00Z", EndUTC: "2026-12-03T10:05:00Z", BuffersWritten: 8, BufferSize: 65536, FileSize: 8 * 65536},
 		Writes:      []etwBlockRange{{Offset: 0, Length: 1 << 20}},
+	}
+}
+
+func TestPublishETWMapPreservesExistingEvidence(t *testing.T) {
+	dir := t.TempDir()
+	output := filepath.Join(dir, "candidate.json")
+	m := validETWMap()
+	if err := publishETWMap(output, m); err != nil {
+		t.Fatal(err)
+	}
+	original, err := os.ReadFile(output)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded etwQualificationMap
+	if err := json.Unmarshal(original, &decoded); err != nil || decoded.DiskID != m.DiskID {
+		t.Fatalf("published map is invalid: %+v, %v", decoded, err)
+	}
+	m.DiskID = "other-disk"
+	if err := publishETWMap(output, m); err == nil {
+		t.Fatal("existing map was overwritten")
+	}
+	after, err := os.ReadFile(output)
+	if err != nil || !bytes.Equal(after, original) {
+		t.Fatalf("existing map changed: %v", err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("unexpected temporary outputs: %v, %v", entries, err)
+	}
+}
+
+func TestBuildETWMapRejectsExistingOutputBeforeExport(t *testing.T) {
+	dir := t.TempDir()
+	output := filepath.Join(dir, "candidate.json")
+	if err := os.WriteFile(output, []byte("previous evidence"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	err := buildETWMap(context.Background(), filepath.Join(dir, "absent.etl"), filepath.Join(dir, "absent.json"), output)
+	if err == nil || !strings.Contains(err.Error(), "output already exists") {
+		t.Fatalf("expected existing output rejection before input reads, got %v", err)
+	}
+	data, err := os.ReadFile(output)
+	if err != nil || string(data) != "previous evidence" {
+		t.Fatalf("previous evidence changed: %q, %v", data, err)
 	}
 }
 
@@ -103,6 +194,9 @@ func TestETWProviderAndFieldNormalization(t *testing.T) {
 	if !isDiskMutation(11, 0, nil) {
 		t.Fatal("did not classify the documented write event")
 	}
+	if !isDiskMutation(11, 0, map[string]string{"operation": "read"}) {
+		t.Fatal("operation label suppressed the documented write event")
+	}
 	if isDiskMutation(10, 11, nil) {
 		t.Fatal("classified a read as a write based on an opcode value")
 	}
@@ -114,6 +208,60 @@ func TestETWProviderAndFieldNormalization(t *testing.T) {
 	offset, err := parseEventUint(fields, "byteoffset", "byte offset")
 	if err != nil || offset != 1048576 {
 		t.Fatalf("byte offset = %d, %v", offset, err)
+	}
+}
+
+func TestETWNumericAliasesMustAgree(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		fields map[string]string
+		valid  bool
+	}{
+		{"same value", map[string]string{"byteoffset": "1048576", "offset": "0x100000"}, true},
+		{"conflicting values", map[string]string{"byteoffset": "1048576", "offset": "0"}, false},
+		{"invalid alias", map[string]string{"byteoffset": "1048576", "offset": "invalid"}, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			value, err := parseEventUint(test.fields, "byteoffset", "offset")
+			if test.valid && (err != nil || value != 1048576) {
+				t.Fatalf("valid aliases rejected: %d, %v", value, err)
+			}
+			if !test.valid && err == nil {
+				t.Fatal("ambiguous aliases accepted")
+			}
+		})
+	}
+}
+
+func TestETWConflictingNormalizedFieldsAreRejected(t *testing.T) {
+	const input = `<Event><System><Provider Name="Microsoft-Windows-Kernel-Disk"/><EventID>11</EventID><TimeCreated SystemTime="2026-12-03T10:00:00Z"/></System><EventData><Data Name="Disk Number">1</Data><Data Name="Disk_Number">2</Data><Data Name="ByteOffset">0</Data><Data Name="TransferSize">4096</Data></EventData></Event>`
+	manifest := etwDiskManifest{DiskNumber: 1, DiskSize: 1 << 20}
+	if _, _, _, _, _, err := collectETWCandidates(strings.NewReader(input), manifest); err == nil || !strings.Contains(err.Error(), "conflicting ETW field disknumber") {
+		t.Fatalf("conflicting disk identifiers were not rejected: %v", err)
+	}
+}
+
+func TestCollectETWRejectsAmbiguousMutationRanges(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		fields string
+	}{
+		{"offset aliases disagree", `<Data Name="ByteOffset">1048576</Data><Data Name="Offset">0</Data><Data Name="TransferSize">512</Data>`},
+		{"length alias invalid", `<Data Name="ByteOffset">0</Data><Data Name="TransferSize">512</Data><Data Name="Size">invalid</Data>`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			input := `<Event><System><Provider Name="Microsoft-Windows-Kernel-Disk"/><EventID>11</EventID><TimeCreated SystemTime="2026-12-03T10:00:00Z"/></System><EventData><Data Name="DiskNumber">1</Data>` + test.fields + `</EventData></Event>`
+			if _, _, _, _, _, err := collectETWCandidates(strings.NewReader(input), etwDiskManifest{DiskNumber: 1, DiskSize: 2 << 20}); err == nil {
+				t.Fatal("ambiguous write produced a candidate map")
+			}
+		})
+	}
+}
+
+func TestCollectETWDoesNotIgnoreWriteWithReadLabel(t *testing.T) {
+	input := `<Event><System><Provider Name="Microsoft-Windows-Kernel-Disk"/><EventID>11</EventID><TimeCreated SystemTime="2026-12-03T10:00:00Z"/></System><EventData><Data Name="Operation">read</Data></EventData></Event>`
+	if _, _, _, _, _, err := collectETWCandidates(strings.NewReader(input), etwDiskManifest{DiskNumber: 1, DiskSize: 1 << 20}); err == nil || !strings.Contains(err.Error(), "no usable disk number") {
+		t.Fatalf("contradictory write label suppressed mutation: %v", err)
 	}
 }
 
@@ -209,7 +357,7 @@ func TestCollectETWCandidatesRejectsMalformedProviderTimestamp(t *testing.T) {
 }
 
 func TestValidateETWMap(t *testing.T) {
-	t.Run("accepts continuous matching generation", func(t *testing.T) {
+	t.Run("accepts internally consistent generation assertions", func(t *testing.T) {
 		if reason := validateETWMap(validETWMap(), "disk-guid-001", "base-vss", "final-vss"); reason != "" {
 			t.Fatal(reason)
 		}

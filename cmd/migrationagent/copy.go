@@ -29,6 +29,7 @@ func runCopy(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	var completeNTFSTail *bool
 	var labWholeDisk *bool
 	var labAllocationBitmap *bool
+	var labProgressMarker *bool
 	var fileID *uint64
 	switch command {
 	case "capture":
@@ -36,6 +37,7 @@ func runCopy(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		completeNTFSTail = flags.Bool("complete-ntfs-tail", false, "complete a verified GPT NTFS partition tail using its reference")
 		labWholeDisk = flags.Bool("lab-whole-disk", false, "experimental non-system GPT lab disk: NTFS from VSS, all other sectors from a pinned physical reader")
 		labAllocationBitmap = flags.Bool("lab-allocation-bitmap", false, "read NTFS allocation bitmap from the same VSS snapshot during lab whole-disk capture")
+		labProgressMarker = flags.Bool("lab-progress-marker", false, "lab interruption probe: mark and pause after the first MiB, then abort")
 	case "delta":
 		current = flags.String("current", "", "current RAW image")
 	case "apply":
@@ -85,11 +87,15 @@ func runCopy(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "migrationagent: lab whole-disk capture requires a new base without tail replacement")
 			return 2
 		}
-		if err := captureLabWholeDisk(ctx, *volume, *output, *labAllocationBitmap, stdout, stderr); err != nil {
+		if err := captureLabWholeDisk(ctx, *volume, *output, *labAllocationBitmap, *labProgressMarker, stdout, stderr); err != nil {
 			fmt.Fprintln(stderr, "migrationagent:", err)
 			return 1
 		}
 		return 0
+	}
+	if labProgressMarker != nil && *labProgressMarker {
+		fmt.Fprintln(stderr, "migrationagent: lab progress marker requires lab whole-disk capture")
+		return 2
 	}
 	if labAllocationBitmap != nil && *labAllocationBitmap {
 		fmt.Fprintln(stderr, "migrationagent: lab allocation bitmap requires lab whole-disk capture")
@@ -294,7 +300,7 @@ func openImage(path string) (*localImage, error) {
 	return &localImage{File: file, size: info.Size()}, nil
 }
 
-func publishFile(path string, write func(*os.File) error) error {
+func publishFile(path string, write func(*os.File) error) (result error) {
 	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
 		if err != nil {
 			return err
@@ -306,7 +312,14 @@ func publishFile(path string, write func(*os.File) error) error {
 	if err != nil {
 		return err
 	}
-	defer os.Remove(file.Name())
+	defer func() {
+		if err := os.Remove(file.Name()); err != nil && !errors.Is(err, os.ErrNotExist) {
+			if result == nil {
+				result = fmt.Errorf("output was published at %s", path)
+			}
+			result = errors.Join(result, fmt.Errorf("remove temporary output %s: %w", file.Name(), err))
+		}
+	}()
 	if err := write(file); err != nil {
 		return errors.Join(err, file.Close())
 	}

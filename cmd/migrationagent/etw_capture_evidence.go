@@ -91,6 +91,9 @@ func validateETWCaptureEvidence(e etwCaptureEvidence, m etwQualificationMap, g e
 	if e.SchemaVersion != 1 || e.ComputerName == "" || e.SessionName == "" {
 		issue("collector schema, computer and session are required")
 	}
+	if m.ComputerName != "" && !strings.EqualFold(e.ComputerName, m.ComputerName) {
+		issue("collector computer does not match the candidate map")
+	}
 	// The collector invokes comparison while in this phase, then persists its
 	// final status. Both states can be assessed during a read-only replay.
 	if e.Phase != "comparing" && e.Phase != "comparison-completed" {
@@ -127,6 +130,7 @@ func validateETWCaptureEvidence(e etwCaptureEvidence, m etwQualificationMap, g e
 		}
 		stable = first.DiskID == m.DiskID && first.DiskID != "" && first.DiskSize == m.DiskSize &&
 			first.DiskNumber != nil && *first.DiskNumber >= 0 && (first.SectorSize == 512 || first.SectorSize == 4096) &&
+			(m.DiskNumber == nil || *first.DiskNumber == int64(*m.DiskNumber)) &&
 			first.PartitionOffset == partitionOffset && first.PartitionSize == partitionSize && first.PartitionNumber > 0 &&
 			partitionOffset >= 0 && partitionSize > 0 && partitionOffset <= m.DiskSize && partitionSize <= m.DiskSize-partitionOffset &&
 			first.PartitionGUID != "" && first.VolumeID != "" && strings.EqualFold(first.FileSystem, "NTFS") &&
