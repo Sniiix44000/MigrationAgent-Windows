@@ -1,0 +1,15 @@
+# Plan de reprise et de qualification
+
+Consulter [STATUS.md](STATUS.md) pour le point de départ et [GOALS.md](GOALS.md) pour les critères du pilote. Le [plan R&D](docs/windows-p2v-rd.md#ordre-des-travaux) et la [feuille de route du pilote](docs/architecture.md#feuille-de-route-du-pilote) détaillent les travaux.
+
+| Étape | Avancement et travail restant | Preuve attendue |
+| --- | --- | --- |
+| 1. Notification d’identité | Action 6 identifiée comme `GUID_IO_VOLUME_MOUNT` sur le banc. Observation sans notification après l’initialisation du handle avant abonnement et le contrôle après abonnement. | Conserver les relevés des deux comportements et le rejet si la continuité d’identité est incertaine. |
+| 2. Couverture NTFS | Comparaison sur disque de données réalisée pour un scénario de réallocation, avec 28/28 blocs couverts et 5 faux positifs. Étendre à la matrice NTFS et comparer la piste MFT dès que le prototype existe. | Comparaison indépendante exhaustive, omissions et surplus par méthode, octets lus sur source, base et cible. |
+| 3. Ruptures et reprise | Arrêt normal, interruption et expiration de l’observateur testés. Le comparateur a rejeté les preuves après interruption du collecteur et après redémarrage. Le scan intégral a été vérifié sur une paire RAW conservée du banc. | Suivi invalide sur rupture, aucune publication de delta rapide, balayage intégral vérifié et nouvelle base si l’identité est incertaine. |
+| 4. Disque système et contrôleur | Précopie disque entier validée via le contrôleur sur cible RAW. Import SSH vérifié sur `F-SSD02` pour le disque de données F:. Raccorder l’import au contrôleur et tester les interruptions autour de l’écriture durable et de sa confirmation. | Rejeu cohérent ou recréation du candidat, génération précédente préservée, comparaison indépendante du disque complet et démarrage isolé. |
+| 5. Bascule du pilote | Qualifier une bascule sur disque système et vérifier le démarrage de Windows sur une VM isolée, avec CBT ETW désactivé. | Égalité avec le disque source arrêté, contrôles métier, retour arrière éprouvé et durée client dans le budget. |
+
+Les essais de panne et d’écriture brute se font sur le banc isolé et les supports jetables prévus. Contrôler l’identité du disque, l’état de VSS et des collectes, le volume de sortie et l’espace disponible avant chaque essai. Le dernier résumé local indiquait 25 Gio libres pour une nouvelle paire sur le montage concerné. Recalculer ce besoin pour le profil réellement utilisé. [Matrice de qualification](docs/windows-p2v-rd.md#matrice-de-qualification)
+
+Pour chaque résultat, consigner dans [STATUS.md](STATUS.md) la date, la révision ou le binaire, le système et la géométrie, le verdict, l’identifiant des artefacts et la prochaine action. Séparer résultats synthétiques, résultats sur disque de données et qualification du disque système. Mesurer aussi les lectures, le transfert et la validation de la cible pour expliquer le temps de bascule. [Budget et preuve](docs/windows-p2v-rd.md#budget-et-preuve-de-résultat)

@@ -180,3 +180,32 @@ Le 28 novembre 2026, l’agent 0.0.2 a capturé à chaud Windows 10 Entreprise x
 | SHA-256 de la partition 4 dans la base | `5e80e7f58c3cee76d71eba3c17a15364dda67ba0f9138a17bbc88a57b171255d` |
 
 Le débit couvre la capture jusqu’à la publication de la base locale. À la clôture du relevé, le SHA-256 du disque entier n’était pas disponible et la tâche de delta avait atteint son délai d’attente. [Reprise de la qualification](../HANDOFF.md#reprendre-la-qualification-de-w10-rebond)
+
+### Précopie par le contrôleur sur images RAW
+
+Sur Linux avec Python 3.11 ou supérieur, installer `offline-disk-hook.py` et
+placer sa configuration `offline-disk-hook.json` à côté de l’exécutable. Pour
+un contrôleur dédié à ces essais, associer le chemin absolu du hook aux phases
+`preflight`, `capture`, `transfer`, `apply` et `verify` dans le fichier de
+configuration passé à `migrationcontroller -hooks`. Définir les réglages
+suivants pour chaque cible fichier.
+
+| Champ | Valeur |
+| --- | --- |
+| `agent` | Chemin absolu vers le binaire Linux `migrationagent`. |
+| `targets` | Objet indexé par la valeur de `target` de la migration. |
+| `source`, `storage` | Valeurs correspondantes de la migration, dans l’entrée cible. |
+| `baseImage`, `baseSHA256` | Image RAW GPT de départ et empreinte indépendante. |
+| `sourceImage`, `sourceSHA256` | Image RAW GPT finale stable et empreinte indépendante. |
+| `sectorSize` | Taille de secteur logique, 512 ou 4 096 octets. |
+| `work`, `destination` | Répertoires absolus distincts, accessibles au hook et réservés à ses artefacts. |
+
+Le hook appelle `gpt-delta-offline` avec les deux images complètes, copie le delta
+dans le répertoire cible du job et appelle `gpt-apply-offline` pour créer
+`candidate.raw`. La phase de vérification relit le candidat et compare son
+SHA-256 avant la publication de la génération par le contrôleur. Toute précopie
+suivante utilise le candidat de la génération précédemment validée comme base.
+Prévoir l’espace nécessaire au candidat complet et aux deltas dans les deux
+répertoires. Le profil de cette procédure est une cible fichier avec des images
+stables. L’écriture vers un volume Proxmox et la bascule avec démarrage restent
+à raccorder et à qualifier pour ce parcours disque entier.

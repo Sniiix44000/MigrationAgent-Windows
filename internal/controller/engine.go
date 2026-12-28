@@ -55,6 +55,7 @@ var hookFailures = map[hookFailure]string{
 	"network_isolation":        "la configuration de la VM ne garantit pas son isolement",
 	"target_agent":             "l’agent d’écriture sur Proxmox est absent ou inexécutable",
 	"target_staging":           "le répertoire de préparation Proxmox est indisponible",
+	"whole_disk_hash":          "le SHA-256 du disque entier ne correspond pas à l’empreinte attendue",
 	"final_hash":               "le SHA-256 de la partition finale ne correspond pas à l’empreinte attendue",
 	"rehearsal_seed":           "restaurer le disque de départ de la VM de répétition",
 	"rehearsal_empty":          "la dernière précopie ne contient aucun secteur modifié à rejouer",
