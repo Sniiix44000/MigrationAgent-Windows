@@ -19,7 +19,7 @@
 - Précopie LVM-thin intégrée au contrôleur. Bascule SQLite réussie en 167 102 ms avec vérification avant démarrage. Comparaison intégrale indépendante réussie. [Preuves](../MigrationSystemBank-6gjkYVLJ/thin-refresh-dashboard.json) · [Comparaison](../MigrationSystemBank-6gjkYVLJ/thin-refresh-proof-summary.log)
 - Retour arrière validé sur le banc, coupure SQLite de 123 942 ms. [Preuves](../MigrationSystemBank-6gjkYVLJ/thin-rollback-UcMxP4-dashboard.json)
 - Source 128, cible 143 et son instantané préservés, ainsi que 146 et 147. Onze anciennes VM et leurs disques attachés ont été supprimés. [Contrôle](../MigrationSystemBank-6gjkYVLJ/proxmox-cleanup-verification.log)
-- Le clone de secours isolé `migration-mft-matrix` (VM 132 sur `F-SSD02`), préparé pendant les vérifications d’accès, est arrêté. La charge `ntfs-matrix` a été exécutée sur le banc Windows d’origine.
+- **Nettoyage F-SSD02 (30 décembre 2026).** Les VM 127, 129, 132, 135, 136 et 138, leurs 8 disques et les 2 instantanés LVM-thin de la VM 135 ont été supprimés. L’inventaire confirme leur absence et la présence des autres VM. Les 6 images RAW de 12 Gio sur `T:` et `U:` ont été retrouvées dans Windows et les rapports sont conservés. L’espace libre du pool est passé de 98,48 à 110,48 Gio, soit environ 12 Gio récupérés. [Inventaire](../MigrationBankCleanup-bocAyiwb/verification.log) · [Captures RAW](../MigrationBankCleanup-bocAyiwb/raw-verification.json)
 
 ## Outils
 
