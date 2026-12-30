@@ -520,7 +520,7 @@ function renderMigrationList() {
   }
   const matches = model.migrations.filter(m => {
     const job = jobsByID.get(m.activeJob) ?? lastJobs.get(m.id);
-    const needsAttention = m.inventory?.compatible === false || ['failed', 'reconcile', 'waiting'].includes(job?.state);
+    const needsAttention = (m.sourceFenced && !m.productionOnTarget) || m.inventory?.compatible === false || ['failed', 'reconcile', 'waiting'].includes(job?.state);
     const group = { active: Boolean(m.activeJob), attention: needsAttention, verified: Boolean(m.generation), target: m.productionOnTarget };
     return (!filter || group[filter]) && [m.name, m.source, m.target, m.storage].some(value => searchText(value).includes(query));
   });
@@ -533,10 +533,12 @@ function renderMigrationList() {
   const rows = matches.map(m => {
     const active = jobsByID.get(m.activeJob);
     const last = active ?? lastJobs.get(m.id);
-    const status = active ? statuses[active.state] : m.productionOnTarget ? 'En service sur la cible' :
+    const sourceIsolated = m.sourceFenced && !m.productionOnTarget;
+    const status = active ? statuses[active.state] : sourceIsolated ? 'Source isolée' :
+      m.productionOnTarget ? 'En service sur la cible' :
       m.inventory?.compatible === false ? 'Incompatible' : last?.state === 'failed' ? 'Échec' :
       m.generation ? 'Génération vérifiée' : 'À préparer';
-    const state = active?.state ?? (status === 'Incompatible' || status === 'Échec' ? 'failed' :
+    const state = active?.state ?? (sourceIsolated ? 'waiting' : status === 'Incompatible' || status === 'Échec' ? 'failed' :
       m.productionOnTarget || m.generation ? 'succeeded' : '');
     const selectedRow = m.id === selected;
     return '<tr class="' + (selectedRow ? 'selected' : '') + '" data-row="' + html(m.id) + '">' +
@@ -850,6 +852,18 @@ function phaseRow(phase, j, verified, current) {
     (from ? '<time class="phase-time" data-start="' + html(from.at) + '" data-finish="' + html(finish) + '"></time>' : '') + '</li>';
 }
 
+function cutoverDowntime(job, budgetSeconds) {
+  const elapsed = Date.parse(job.targetFirstSuccess) - Date.parse(job.sourceLastSuccess);
+  if (!Number.isFinite(elapsed) || elapsed < 0) {
+    return job.state === 'succeeded' ? '<p>Interruption métier non mesurée</p>' : '';
+  }
+  const milliseconds = String(elapsed % 1000).padStart(3, '0');
+  const overBudget = elapsed > budgetSeconds * 1000;
+  return '<p>Interruption observée · ' + duration(elapsed / 1000) + ',' + milliseconds +
+    ' · Budget ' + duration(budgetSeconds) + ' <span class="pill ' +
+    (overBudget ? 'failed">Budget dépassé' : 'succeeded">Dans le budget') + '</span></p>';
+}
+
 function task(operation, migration) {
   const { job: j, current: phase, phases, verified, completed, summary } = operation;
   const role = { inventory: 'replicate', deploy: 'deploy', precopy: 'replicate', rehearsal: 'replicate', cutover: 'cutover', rollback: 'cutover' }[j.kind];
@@ -874,8 +888,7 @@ function task(operation, migration) {
       button(needsWindowsCredentials(j, phase) ? 'Ressaisir le compte et reprendre' : 'Relancer après vérification', 'retry') +
       button(abortLabel, 'abort', 'danger') + '</div>';
   }
-  const source = j.sourceLastSuccess ? new Date(j.sourceLastSuccess) : null;
-  const target = j.targetFirstSuccess ? new Date(j.targetFirstSuccess) : null;
+
   const measurements = volumeMetrics(j.metrics);
   const steps = '<ol class="steps">' + phases.map(p => phaseRow(p, j, verified.has(p.key), p === phase)).join('') + '</ol>' +
     (measurements ? '<div class="metrics operation-metrics">' + measurements + '</div>' : '');
@@ -883,7 +896,7 @@ function task(operation, migration) {
     '</h3><time class="timer" id="timer" data-start="' + html(j.startedAt) + '" data-finish="' + html(j.finishedAt ?? '') + '"></time></div>' +
     '<div class="operation-progress"><label for="phase-progress">' + html(summary) + '</label><progress id="phase-progress" max="' +
     phases.length + '" value="' + completed + '"></progress></div>' +
-    (source && target ? '<p>Interruption observée · ' + duration((target - source) / 1000) + '</p>' : '') +
+    (j.kind === 'cutover' ? cutoverDowntime(j, migration.budgetSeconds) : '') +
     (j.metrics.estimatedDowntimeMillis ? '<p>Interruption estimée · ' + duration(j.metrics.estimatedDowntimeMillis / 1000) + '</p>' : '') +
     (j.failure ? '<p class="error">' + html(j.failure) +
       (j.failureCode ? ' <small>[' + html(j.failureCode) + ']</small>' : '') + '</p>' : '') +

@@ -20,3 +20,16 @@ test('forced dashboard refreshes remain serialized', async () => {
   assert.equal(pending.length, 3);
   pending[2](); await Promise.all([first, second, third]);
 });
+
+test('cutover downtime compares transaction markers at millisecond precision', () => {
+  const source = fs.readFileSync(require.resolve('../internal/controller/web/app.js'), 'utf8');
+  const duration = source.slice(source.indexOf('const duration ='), source.indexOf('const bytes ='));
+  const markup = source.slice(source.indexOf('function cutoverDowntime('), source.indexOf('function task('));
+  const { cutoverDowntime } = vm.runInNewContext(duration + markup + '\n({ cutoverDowntime })');
+  const job = { state: 'succeeded', sourceLastSuccess: '2026-12-30T21:00:00.000Z' };
+
+  assert.match(cutoverDowntime(job, 120), /Interruption métier non mesurée/);
+  assert.equal(cutoverDowntime({ ...job, state: 'waiting' }, 120), '');
+  assert.match(cutoverDowntime({ ...job, targetFirstSuccess: '2026-12-30T21:02:00.000Z' }, 120), /00:02:00,000.*Dans le budget/);
+  assert.match(cutoverDowntime({ ...job, targetFirstSuccess: '2026-12-30T21:02:00.001Z' }, 120), /00:02:00,001.*Budget dépassé/);
+});
