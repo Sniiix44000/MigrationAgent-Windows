@@ -11,7 +11,29 @@ import (
 	"testing"
 )
 
+type mftPrecopyCase struct {
+	name, image, status string
+	actual, missed      int64
+	failMFT             bool
+}
+
 func TestOfflinePrecopyFallsBackOnMFTOmissions(t *testing.T) {
+	testOfflineMFTPrecopy(t, []mftPrecopyCase{
+		{name: "named-stream", image: "named-stream", status: "mismatch", actual: 3, missed: 3},
+		{name: "nonresident-64k", image: "nonresident-64k", status: "mismatch", actual: 3, missed: 3},
+		{name: "partition-gap", image: "partition-gap", status: "mismatch", actual: 1, missed: 1},
+	})
+}
+
+func TestOfflinePrecopyKeepsFullScanOnMFTMatchOrFailure(t *testing.T) {
+	testOfflineMFTPrecopy(t, []mftPrecopyCase{
+		{name: "identical-images", image: "base", status: "matched"},
+		{name: "candidate-command-failed", image: "partition-gap", status: "unavailable", actual: 1, failMFT: true},
+	})
+}
+
+func testOfflineMFTPrecopy(t *testing.T, cases []mftPrecopyCase) {
+	t.Helper()
 	if testing.Short() {
 		t.Skip("builds the agent and generates local NTFS images")
 	}
@@ -43,14 +65,7 @@ func TestOfflinePrecopyFallsBackOnMFTOmissions(t *testing.T) {
 	base := filepath.Join(dir, "base.raw")
 	baseSHA := digestMFTTestImage(t, base)
 
-	for _, tc := range []struct {
-		name   string
-		missed int
-	}{
-		{"named-stream", 3},
-		{"nonresident-64k", 3},
-		{"partition-gap", 1},
-	} {
+	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			caseDir := t.TempDir()
 			work := filepath.Join(caseDir, "work")
@@ -64,10 +79,23 @@ func TestOfflinePrecopyFallsBackOnMFTOmissions(t *testing.T) {
 			if err := os.WriteFile(hook, hookScript, 0700); err != nil {
 				t.Fatal(err)
 			}
-			final := filepath.Join(dir, tc.name+".raw")
+			caseAgent := agent
+			if tc.failMFT {
+				caseAgent = filepath.Join(caseDir, "migrationagent")
+				wrapper := "#!/bin/sh\n" +
+					"if [ \"$1\" = mft-diff-offline ]; then exit 1; fi\n" +
+					"exec \"$0.real\" \"$@\"\n"
+				if err := os.Symlink(agent, caseAgent+".real"); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(caseAgent, []byte(wrapper), 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			final := filepath.Join(dir, tc.image+".raw")
 			finalSHA := digestMFTTestImage(t, final)
 			config, err := json.Marshal(map[string]any{
-				"agent": agent,
+				"agent": caseAgent,
 				"targets": map[string]any{"local": map[string]any{
 					"source": "synthetic-ntfs", "storage": "raw", "sectorSize": 512,
 					"baseImage": base, "baseSHA256": baseSHA,
@@ -106,13 +134,13 @@ func TestOfflinePrecopyFallsBackOnMFTOmissions(t *testing.T) {
 			}
 			const imageSize = 134 * 1024 * 1024
 			if job.Metrics.BytesRead != 2*imageSize || job.Metrics.BytesWritten != imageSize ||
-				job.Metrics.BytesChanged != int64(tc.missed)*1024*1024 {
+				job.Metrics.BytesChanged != tc.actual*1024*1024 {
 				t.Fatalf("unexpected full-disk metrics: %+v", job.Metrics)
 			}
 
 			expectedReport := MFTValidationSummary{
-				Status: "mismatch", GenerationSource: "full_scan",
-				ActualBlocks: int64(tc.missed), MissedBlocks: int64(tc.missed),
+				Status: tc.status, GenerationSource: "full_scan",
+				ActualBlocks: tc.actual, MissedBlocks: tc.missed,
 			}
 			for _, report := range []*MFTValidationSummary{job.Metrics.MFTValidation, generation.Metrics.MFTValidation} {
 				if report == nil || *report != expectedReport {
@@ -151,19 +179,19 @@ func TestOfflinePrecopyFallsBackOnMFTOmissions(t *testing.T) {
 				Mode                string
 				Status              string
 				DeltaSource         string
-				ActualBlocks        int
+				ActualBlocks        int64
 				CandidateBlocks     int
-				MissedBlocks        int
+				MissedBlocks        int64
 				FalsePositiveBlocks int
 			}
 			if err := json.Unmarshal(data, &validation); err != nil {
 				t.Fatal(err)
 			}
-			if validation.Mode != "validation" || validation.Status != "mismatch" ||
-				validation.DeltaSource != "full_scan" || validation.ActualBlocks != tc.missed ||
+			if validation.Mode != "validation" || validation.Status != tc.status ||
+				validation.DeltaSource != "full_scan" || validation.ActualBlocks != tc.actual ||
 				validation.MissedBlocks != tc.missed || validation.CandidateBlocks != 0 ||
 				validation.FalsePositiveBlocks != 0 {
-				t.Fatalf("expected %d missed blocks and full-scan fallback: %s", tc.missed, data)
+				t.Fatalf("expected MFT summary %+v in validation evidence, got %s", expectedReport, data)
 			}
 			run(t, caseDir, "cmp", filepath.Join(destination, job.ID, "candidate.raw"), final)
 		})
