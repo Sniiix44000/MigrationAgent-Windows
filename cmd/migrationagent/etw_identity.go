@@ -26,6 +26,7 @@ type etwDeviceIdentity struct {
 type etwIdentityNotification struct {
 	Action      uint32 `json:"action"`
 	ObservedUTC string `json:"observedUtc"`
+	EventGUID   string `json:"eventGuid,omitempty"`
 }
 
 type etwIdentityWatchReport struct {

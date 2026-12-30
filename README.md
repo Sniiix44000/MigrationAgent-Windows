@@ -63,7 +63,9 @@ La réplication porte sur l’état persistant des disques. La VM de destination
 
 **La précopie déplace l’essentiel du travail avant la coupure.** L’enjeu est de réduire le temps de traitement du dernier delta et de préparer à l’avance tout ce qui peut retarder le redémarrage. Provisionner la VM, vérifier le firmware et le contrôleur de disque, préparer le réseau et tester le démarrage sur une copie isolée d’une génération validée. Garder l’image répliquée hors ligne pendant l’application des deltas.
 
-Pour la synchronisation finale, le **balayage RAW** reste le repli exact mais relit tout le périmètre. La R&D étudie maintenant une architecture sans pilote supplémentaire fondée sur VSS + ETW, avec Volsnap/libvshadow et USN V4 comme signaux expérimentaux complémentaires. Aucune piste n’est présumée exhaustive : une perte ou une ambiguïté invalide la génération. Le CBT fournisseur reste prioritaire en V2V lorsqu’il correspond exactement à la génération répliquée. [Plan R&D P2V/V2V](docs/windows-p2v-rd.md) · [Options de synchronisation](docs/architecture.md#options-pour-la-synchronisation-finale)
+Le **moteur bloc** reste commun aux serveurs physiques et aux VM, sans dépendance au CBT d’un hyperviseur source. Pour accélérer les précopies, le plan compare le suivi ETW et les changements d’allocation à une analyse des métadonnées NTFS entre clichés VSS. Le suivi reste expérimental. La synchronisation exacte exige encore de relire tout le disque après l’arrêt de Windows. Les commandes hors ligne et le parcours actuel du contrôleur par partition restent à raccorder et à qualifier ensemble.
+
+[Comparatif des logiciels de sauvegarde et de migration](docs/cbt-comparatif.md) · [Plan R&D et priorités](docs/windows-p2v-rd.md#ordre-des-travaux) · [Options de synchronisation](docs/architecture.md#options-pour-la-synchronisation-finale)
 
 | Mesure de laboratoire | Utilité |
 | --- | --- |
@@ -102,7 +104,7 @@ VSS capture des volumes. Une migration de disque système complet demande aussi 
 2. **Capture initiale et deltas.** Copier un instantané VSS vers une image RAW côté réception. Générer des écritures sur la source pendant la copie, capturer un second état et appliquer uniquement ses différences. Comparer l’image finale à l’instantané de référence, notamment pour les plages remises à zéro.
 3. **Reprise et intégrité.** Interrompre le transfert contrôlé en laboratoire. Vérifier que la reprise utilise le dernier point confirmé et que l’image finale est identique à celle obtenue sans interruption.
 4. **P2V système complet.** Préparer une VM amorçable, vérifier le démarrage sur un réseau isolé et répéter la bascule sous charge représentative. Mesurer le delta final, la remise en service et le retour arrière avant ouverture aux écritures.
-5. **Qualification.** Mesurer la bascule sous Linux minimal par balayage RAW, puis comparer le suivi natif sur une source compatible. Étendre les essais à Windows Server 2022, 2019 et 2016 après le pilote 2025.
+5. **Qualification.** Mesurer les lectures source et cible du chemin RAW sous Linux minimal. Évaluer les sélections de blocs NTFS en laboratoire et le suivi natif sur une source compatible. Étendre les essais à Windows Server 2022, 2019 et 2016 après le pilote 2025.
 
 Le cycle local a été vérifié sur un VHD NTFS jetable sous Windows Server 2025. Pour cette charge de test, quatre blocs de 1 Mio ont changé sur une image d’environ 496 Mio. L’image reconstruite a reproduit la seconde capture à l’octet près, et le fichier témoin a été relu après remontage en lecture seule. La qualification sous charge réelle reste à compléter. [Protocole d’essai du volume de données](docs/volume-copy.md) · [Résultats du laboratoire système](docs/system-disk.md#résultats-du-laboratoire-système)
 

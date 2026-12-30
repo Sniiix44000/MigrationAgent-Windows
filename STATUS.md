@@ -1,63 +1,31 @@
 # État de reprise
 
-Point de reprise du 29 décembre 2026. La branche locale `main` part du commit `9ab8d82`, également observé sur `origin/main` lors de l’audit. Relire `git status --short --branch` avant tout travail.
+## CBT et MFT
 
-## Rejeu de l’interruption du collecteur ETW
+- CBT ETW désactivé dans le contrôleur, non qualifié. Les interruptions et redémarrages ont été rejetés. Le scan intégral reste obligatoire.
+- Sur la paire RAW de 12 Gio, ETW seul couvre 16/28 blocs, ETW avec bitmap NTFS 28/28. Le MFT filtré couvre 28/28 avec 0 faux positif après lecture de 360 Mio par image. Le flux de l’enregistrement 52 expliquait 320 des 332 faux positifs initiaux. [Preuves](../MigrationCBTCompare-Filtered-RekEtxqe/mft.json) · [Attribution](../MigrationCBTCompare-Filtered-RekEtxqe/record-52.json) · [Comparaison initiale](../MigrationCBTCompare-Integrated-8SSqQ14i/full-scan.json)
+- Nouvelle paire `ntfs-matrix` sur `WIN-CFUUIJPVB7O`, réalisée sur un VHDX de laboratoire GPT/NTFS de **2 Gio** (secteurs de 512 octets) avec sortie sur `G:`. La charge a exécuté troncature, suppression, extension, libération sparse, écrasement compressé et création puis renommage résident. La trace est arrêtée, les identifiants VSS sont distincts et les deux SHA-256 concordent après transfert. Le VHDX a été détaché. [Précontrôle](../MigrationMFTMatrix-RwRm3xnX/direct-preflight.json) · [Collecte](../MigrationMFTMatrix-RwRm3xnX/direct-evidence.json) · [Empreintes](../MigrationMFTMatrix-RwRm3xnX/inputs-verification.txt)
+- Sur cette nouvelle paire, le scan exhaustif a lu **2 Gio par image** et trouvé **15 blocs modifiés** de 1 Mio. Le MFT filtré a relu 167 Mio par image et retenu **15 blocs sur 167 candidats initiaux**. Son audit intégral confirme **15/15 couverts, 0 omission, 0 faux positif**. La comparaison ETW seule du collecteur a trouvé 11/15 et relevé 4 omissions après les deux captures. Le CBT ETW reste désactivé dans le contrôleur. [Scan exhaustif](../MigrationMFTMatrix-RwRm3xnX/full-scan.json) · [MFT](../MigrationMFTMatrix-RwRm3xnX/mft.json) · [ETW seul](../MigrationMFTMatrix-RwRm3xnX/direct-etw.json)
+- **Campagne `ntfs-matrix` sur F: (12 Gio, 30 décembre 2026).** Sur `pve01`, la MAC `BC:24:11:2A:98:FB` correspond à la VM 122 `WIN2025` (`WIN-CFUUIJPVB7O`). Le disque de sortie de 32 Gio `F-SSD02:vm-122-disk-4` (`scsi3`) a été ajouté à chaud et formaté en NTFS sous `T:`. Les deux images GPT de 12 Gio (secteurs de 512 octets) sont conservées sous `T:\MigrationMFTMatrix12\output\etw-vss-disk-44cb7ee31cc74187a38c908c4b01289e`. Les clichés VSS sont distincts, les six opérations ont abouti et la trace est arrêtée. La comparaison ETW du collecteur a échoué après les captures. Le CBT ETW du contrôleur reste désactivé.
+- Le scan intégral indépendant a lu 12 Gio par image en 137,292 s et trouvé **21 blocs modifiés de 1 Mio**. Le MFT filtré a relu 354 Mio par image et retenu **21 blocs sur 354 candidats initiaux**. Ses offsets correspondent exactement à ceux du delta du scan intégral, avec **0 omission et 0 faux positif**. Les empreintes de base et finale du delta concordent avec celles des RAW. [Collecte](../MigrationMFTMatrix12-VnquOvbN/capture-evidence.json) · [Scan intégral](../MigrationMFTMatrix12-VnquOvbN/full-scan.json) · [MFT](../MigrationMFTMatrix12-VnquOvbN/mft.json) · [Vérification](../MigrationMFTMatrix12-VnquOvbN/verification.json)
+- **Autres scénarios NTFS sur F: (12 Gio).** Le disque de sortie GPT/NTFS de 56 Gio `F-SSD02:vm-122-disk-5` (`scsi4`, `U:`) héberge les nouveaux essais et la paire matrice reste sur `T:`. Le premier lancement `ntfs-reuse` s’est arrêté avant capture car `etw-lab-reuse.ps1` manquait dans le paquet Windows. Le script du dépôt a été déployé et la campagne a été relancée dans `U:\MigrationMFTNTFS12-Retry`, avec `overwrite` enchaîné après `ntfs-reuse`. CBT ETW désactivé dans le contrôleur.
 
-Le comparateur Go compilé sous Linux depuis l’arbre local a rejeté le fichier de preuve original de la sonde interrompue en phase `tracing`. Le rejeu utilise la carte de la campagne complète comme entrée de contrôle et deux chemins RAW absents. Code de sortie 1, preuve de collecte invalide, zéro octet lu sur les deux images et aucun delta produit. Le diagnostic indique que le collecteur n’a pas terminé les deux captures et l’arrêt de la trace. Le suivi ETW demeure `qualified=false` et `complete=false`. [Rapport du rejeu](../MigrationTrace-cc07ddedfd8f4074a9b45743be538f95/replay/rejection.json)
+## Migration sur F-SSD02
 
-## Scan intégral de repli vérifié
+- Précopie LVM-thin intégrée au contrôleur. Bascule SQLite réussie en 167 102 ms avec vérification avant démarrage. Comparaison intégrale indépendante réussie. [Preuves](../MigrationSystemBank-6gjkYVLJ/thin-refresh-dashboard.json) · [Comparaison](../MigrationSystemBank-6gjkYVLJ/thin-refresh-proof-summary.log)
+- Retour arrière validé sur le banc, coupure SQLite de 123 942 ms. [Preuves](../MigrationSystemBank-6gjkYVLJ/thin-rollback-UcMxP4-dashboard.json)
+- Source 128, cible 143 et son instantané préservés, ainsi que 146 et 147. Onze anciennes VM et leurs disques attachés ont été supprimés. [Contrôle](../MigrationSystemBank-6gjkYVLJ/proxmox-cleanup-verification.log)
+- Le clone de secours isolé `migration-mft-matrix` (VM 132 sur `F-SSD02`), préparé pendant les vérifications d’accès, est arrêté. La charge `ntfs-matrix` a été exécutée sur le banc Windows d’origine.
 
-Le 28 décembre 2026, sur la paire RAW de la campagne `MigrationETW-80cc4a3a48cf473d8ce98332e83d76cd` (disque de données F: GPT NTFS, 12 Gio, secteurs logiques de 512 octets), la commande Linux `gpt-delta-offline` a lu intégralement les deux images copiées via SMB. L’image finale du collecteur s’appelle `current.raw`. Le scan a détecté 28 blocs modifiés et produit un delta de 5 698 081 octets en 19,4 s, hors copie SMB. `gpt-apply-offline` a généré un candidat distinct en 17,5 s. `cmp` a confirmé l’égalité octet par octet sur les 12 Gio et les deux SHA-256 concordent. [Scan](../MigrationFallback-7srFmMud/scan.json) · [Application](../MigrationFallback-7srFmMud/apply.json) · [Vérification](../MigrationFallback-7srFmMud/verification.json)
+## Outils
 
-Le repli est ainsi vérifié sur une paire d’images existante du banc. La sonde interrompue en phase `tracing` n’avait produit aucune image. Le suivi ETW conserve `qualified=false` et `complete=false`.
+- MCP `migration-lab` en lecture seule, statut des jobs et inventaire F-SSD02. Réponses comparées aux commandes directes. Configuration dans [la documentation](docs/system-disk.md#mcp-de-consultation-du-banc).
 
-## Précopie disque entier via le contrôleur
+## Prochaines actions
 
-Le 29 décembre 2026, l’API du contrôleur et son moteur ont exécuté les cinq phases de précopie via le nouvel adaptateur Linux, avec les images réelles du disque F: de 12 Gio et une cible RAW. Génération publiée après vérification sur disque. Le scan a lu 24 Gio et détecté 28 Mio de blocs modifiés. Le transfert a remis un delta de 5 698 081 octets dans le répertoire cible, puis le candidat a été reconstruit en entier. Le candidat correspond octet par octet à l’image finale et les deux empreintes SHA-256 concordent. Le suivi ETW est resté désactivé. [Empreintes](../MigrationControllerOffline-VDdThHdM/verification.sha256) · [Configuration de l’adaptateur](docs/system-disk.md#précopie-par-le-contrôleur-sur-images-raw) · [Journal du contrôleur](../MigrationControllerOffline-VDdThHdM/controller.log) · [État de la génération](../MigrationControllerOffline-VDdThHdM/dashboard.json)
+- Répéter la comparaison MFT sur les autres scénarios NTFS pris en charge avant toute qualification dans le contrôleur.
+- Qualifier une application métier réelle et mesurer la coupure sur ce profil.
 
-## Import du candidat sur Proxmox F-SSD02
+## Historique
 
-Le 29 décembre 2026, le candidat de précopie a été transféré sur `pve01` (192.168.1.160) via SSH, vérifié par SHA-256, puis importé sur `F-SSD02:vm-127-disk-0`. La VM de test 127 `migration-offline-f-test` est arrêtée, sans carte réseau et sans démarrage automatique. `cmp` a comparé les 12 Gio du volume LVM-thin au candidat RAW sur Proxmox. Le SHA-256 du volume correspond à celui de l’image finale du banc. Le contrôleur a produit le candidat fichier et l’import Proxmox a été exécuté ensuite via SSH. [Journal d’import](../MigrationControllerOffline-VDdThHdM/proxmox-import.log) · [Vérification du volume](../MigrationControllerOffline-VDdThHdM/proxmox-verification.log)
-
-## Prochaine action
-
-Raccorder l’import sur `F-SSD02` au contrôleur. Qualifier ensuite la bascule avec un disque système de test, une comparaison intégrale contre la source arrêtée et une preuve du démarrage de Windows sur une VM isolée. Garder le CBT ETW désactivé pendant l’essai. La VM 127 contient le disque de données F: du banc. [Plan de qualification](PLANS.md)
-
-## Derniers résultats du 28 décembre 2026
-
-Banc Windows Server 2025 à 192.168.3.32, disque de données F: GPT NTFS de 12 Gio, numéro 1, `drive-scsi1`.
-
-- Le GUID de la notification initiale était `GUID_IO_VOLUME_MOUNT`. L'initialisation du handle avant abonnement et le contrôle après abonnement ont permis une observation sans notification.
-- Comparaison complète `MigrationETW-80cc4a3a48cf473d8ce98332e83d76cd` réussie sur ce disque de laboratoire : 28/28 blocs couverts, 5 faux positifs, pertes ETW nulles, identité continue vérifiée sur l'intervalle. Preuves dans `../qualification-MigrationETW-80cc4a3a48cf473d8ce98332e83d76cd/` et son manifeste SHA-256.
-- Interruption de l'observateur `MigrationIdentity-6571c9923a044b27af4ca56b3ea1bfd0` : arrêt normal réussi, interruption et expiration refusées avant lecture RAW, fichiers de preuve préservés au redémarrage du processus. Sonde ETW `MigrationTrace-cc07ddedfd8f4074a9b45743be538f95` : collecteur interrompu, session résiduelle arrêtée, aucune image créée.
-- Binaire Windows amd64 utilisé pour la comparaison et les sondes, SHA-256 `5bf04425378b20aaeb44e9f048c01cd545f3b040facb043b4b4781549aa3024c`. Tests et vet Go réussis sous Linux, compilation Windows amd64 et arm64 et vet Windows amd64 réussis. Les tests Go Windows ont été compilés, sans exécution native.
-- `qualified=false`, `complete=false`. Le scan intégral reste obligatoire. Au contrôle après cette comparaison, aucun agent, cliché VSS ni trace MigrationETW ne restait actif. Le redémarrage du banc a fait l’objet de l’essai décrit plus bas.
-- **Validation locale**. Le relais du 28 décembre rapporte des comparaisons réussies sur images GPT synthétiques à secteurs de 512 et 4 096 octets, avec carte de blocs injectée. Le résumé local rapporte aussi le succès de `go test ./...` et `go vet ./...`. Ces résultats sont datés et leur correspondance avec toutes les modifications locales actuelles reste à vérifier. [Relais technique](HANDOFF.md#reprise-cbt-du-28-décembre-2026)
-
-## Travail local en cours
-
-Avant la création de cette documentation, le répertoire contenait 13 fichiers suivis modifiés et 5 fichiers non suivis.
-
-| Chantier | Changements à préserver |
-| --- | --- |
-| CBT et documentation | Observation de l’identité du disque, collecte du GUID de l’action 6 et contrôle autour de l’abonnement. Script de vérification du banc, comparatif CBT et outil de comparaison hors ligne. |
-| Contrôleur Web | Invalidation de la répétition précédente après une nouvelle précopie et ajustement de l’attente entre actualisations du tableau de bord, avec tests locaux associés. |
-| Précopie disque entier | Hook Linux pour la cible RAW, diagnostic et documentation dans l’index. L’import sur le volume Proxmox a été réalisé séparément. |
-| Raccordement Proxmox | Alignement du type de partition GPT attendu sur `basic-data`, avec ajustement du test Python. |
-
-## Preuves et accès
-
-- [Essai initial refusé en `identity-watch-failed`](../qualification-MigrationETW-709032c750ce452c802ea43f4d3ced89/sha256.json)
-- [Manifeste de la comparaison réussie](../qualification-MigrationETW-80cc4a3a48cf473d8ce98332e83d76cd/sha256.json) et [rapport de comparaison](../qualification-MigrationETW-80cc4a3a48cf473d8ce98332e83d76cd/output/etw-vss-disk-8800817bfb754466b60869566fb1d705/etw-compare-f3cdd7b8df0c4cd888f38fedd3c1fa51/comparison.json)
-- [État des essais d’interruption de l’observateur](../MigrationIdentity-6571c9923a044b27af4ca56b3ea1bfd0/etw-identity-interruption-c141158d8e7e40c4b829e9c56352169a/interruption-state.json) et [preuves de capture de la sonde ETW interrompue](../MigrationTrace-cc07ddedfd8f4074a9b45743be538f95/output/etw-vss-disk-158a275805584c708ed1be16ee527841/capture-evidence.json)
-
-Les liens vers le dossier parent correspondent aux artefacts locaux. Depuis un nouveau clone, demander à l’opérateur du banc les dossiers identifiés dans ces liens.
-
-## Continuité CBT après redémarrage de 192.168.3.32
-
-Windows a redémarré le 28 décembre 2026 à 22:05:52 UTC. Les inventaires avant et après concordent pour le disque F: GPT NTFS de 12 Gio. Après le démarrage, aucun agent, cliché VSS ni session MigrationETW n'était actif. Un nouvel observateur s'est terminé sans notification.
-
-Le rejeu local de la comparaison avec la trace ETW précédente et la preuve du nouvel observateur a retourné le code 1. L'intervalle de la nouvelle observation ne couvre pas l'ancienne trace. Le comparateur a rejeté le dossier avant lecture des images, avec zéro octet lu. La continuité à travers le redémarrage est refusée et le scan intégral est requis. Ce test a vérifié le rejet de la reprise CBT. Le scan intégral a ensuite été validé sur la paire RAW conservée du banc, comme décrit plus haut.
-
-Preuves dans `../MigrationReboot-1dd4a428ec8148ab9a045f9ed1b02eaa/` et `../MigrationIdentity-d88dc178613d405d85be78bd0330f343/watch.json`. Le CBT demeure `qualified=false` et `complete=false`.
+[Résultats détaillés et anciennes procédures](STATUS-HISTORIQUE.md) · [Plan](PLANS.md) · [Objectifs](GOALS.md)

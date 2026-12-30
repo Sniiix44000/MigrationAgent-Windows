@@ -70,11 +70,11 @@ Transférer le delta par le canal HTTPS existant et obtenir `FINAL_SHA` du rappo
 
 ## Historique — interface expérimentale CBT Windows
 
-Cette procédure décrit l’interface et le banc du prototype `windows-storage-filter`; elle ne fait plus partie du plan d’implémentation actif. Le développement du pilote personnalisé est mis de côté. Pour la stratégie actuelle sans pilote supplémentaire, suivre [R&D — Migration Windows P2V/V2V](windows-p2v-rd.md), qui étudie VSS + ETW et impose une comparaison exhaustive des snapshots avant toute activation.
+Cette procédure décrit l’interface et le banc du prototype `windows-storage-filter`; elle ne fait plus partie du plan d’implémentation actif. Le développement du pilote personnalisé est mis de côté. Pour la stratégie actuelle sans pilote supplémentaire, suivre [R&D — Migration Windows P2V/V2V](windows-p2v-rd.md), qui compare ETW, allocation et métadonnées NTFS sur des vues VSS. Le contrôle final du disque entier après arrêt reste obligatoire.
 
 La VM de laboratoire représente un serveur physique. Côté source, effectuer toutes les opérations depuis Windows puis depuis le média Linux de secours. Réserver un disque de test dédié pour les écritures de qualification. L’hyperviseur héberge la VM et fournit sa console. Il peut aussi présenter le média de démarrage.
 
-Le consommateur Go accepte un rapport expérimental `windows-storage-filter` avec le GUID GPT sous forme des 16 octets bruts de l’en-tête encodés en hexadécimal, la taille et les secteurs logiques du disque, le SHA-256 de la base et des pages contiguës couvrant le disque. Chaque page décrit ses plages modifiées. Le champ `windows` contient `baseCheckpoint`, `finalCheckpoint`, `continuous` et `cleanShutdown`. Le banc `rust-cbt-lab` compare une carte candidate aux différences de deux images temporaires, vérifie les omissions et peut émettre ce format avec `emit-map`. Le générateur écrit les pages en flux et refuse les cartes supérieures à la limite Go de 64 Mio. Il ne communique pas encore avec un pilote : les candidats et les assertions de continuité lui sont fournis par l’appelant. Il reste à établir une voie de pilote Rust pour Windows, son scellement après arrêt et sa qualification sur disque dédié. Pour le premier essai, utiliser un point de référence couvrant les octets du disque entier et conserver les écritures qui chevauchent le point de capture. Une base assemblée via VSS exige une vérification de l’équivalence de chaque région avec l’état de référence du suivi. Le prototype C/KMDF existant reste une référence de comportement. [Filtre CBT de laboratoire](../drivers/windows-cbt/README.md)
+Le consommateur Go accepte un rapport expérimental `windows-storage-filter` avec le GUID GPT sous forme des 16 octets bruts de l’en-tête encodés en hexadécimal, la taille et les secteurs logiques du disque, le SHA-256 de la base et des pages contiguës couvrant le disque. Chaque page décrit ses plages modifiées. Le champ `windows` contient `baseCheckpoint`, `finalCheckpoint`, `continuous` et `cleanShutdown`. Le banc `rust-cbt-lab` compare une carte candidate aux différences de deux images temporaires, vérifie les omissions et peut émettre ce format avec `emit-map`. Le générateur écrit les pages en flux et refuse les cartes supérieures à la limite Go de 64 Mio. Il ne communique pas encore avec un pilote : les candidats et les assertions de continuité lui sont fournis par l’appelant. Il reste à établir une voie de pilote Rust pour Windows, son scellement après arrêt et sa qualification sur disque dédié. Pour le premier essai, utiliser un point de référence couvrant les octets du disque entier et conserver les écritures qui chevauchent le point de capture. Une base assemblée via VSS exige une vérification de l’équivalence de chaque région avec l’état de référence du suivi. Le pilote C/KMDF historique est absent de cette révision. Voir le [banc Rust](../rust-cbt-lab/README.md) et le [contrôle synthétique du consommateur Go](cbt-comparatif.md#contrôle-local-du-moteur-hors-ligne).
 
 Après arrêt propre de Windows, démarrer Linux depuis le média séparé et garder le disque en lecture seule. Exécuter d’abord `gpt-delta-offline` pour obtenir une empreinte finale indépendante. Puis comparer la carte du filtre à cette empreinte et contrôler le candidat côté réception.
 
@@ -151,7 +151,7 @@ Après le redimensionnement de `C:` et de WinRE, le script de laboratoire a vér
 [Architecture de migration](architecture.md) · [Transfert réseau](network-transfer.md)
 ## Capture à chaud depuis Windows
 
-**Développé · À qualifier sur W10-REBOND.** La commande `capture-system` est incluse dans le paquet Windows 0.0.2. La création d’une base et d’un delta avec ce paquet, suivie du transfert et du démarrage de la cible isolée, reste à vérifier sur la VM 106. [Point de reprise de la qualification](../HANDOFF.md#reprendre-la-qualification-de-w10-rebond)
+**Développé · À qualifier sur W10-REBOND.** La commande `capture-system` est incluse dans le paquet Windows 0.0.2. La création d’une base et d’un delta avec ce paquet, suivie du transfert et du démarrage de la cible isolée, reste à vérifier sur la VM 106. [Point de reprise de la qualification](../STATUS.md#qualification-de-w10-rebond)
 
 Exécuter l’agent en administrateur, dans un dossier de travail existant sur un autre disque local. Prévoir assez d’espace pour la taille annoncée du disque source. La commande prend en charge un disque GPT avec une partition Windows NTFS déchiffrée, une partition EFI et, le cas échéant, des partitions MSR ou de récupération. Elle lit la partition Windows depuis VSS et les autres partitions depuis le disque source. Éviter toute opération de partitionnement et toute mise à jour de l’amorçage ou de la récupération pendant la capture.
 
@@ -179,7 +179,7 @@ Le 28 novembre 2026, l’agent 0.0.2 a capturé à chaud Windows 10 Entreprise x
 | Secteur d’amorçage NTFS de secours dans le cliché | Identique au secteur principal |
 | SHA-256 de la partition 4 dans la base | `5e80e7f58c3cee76d71eba3c17a15364dda67ba0f9138a17bbc88a57b171255d` |
 
-Le débit couvre la capture jusqu’à la publication de la base locale. À la clôture du relevé, le SHA-256 du disque entier n’était pas disponible et la tâche de delta avait atteint son délai d’attente. [Reprise de la qualification](../HANDOFF.md#reprendre-la-qualification-de-w10-rebond)
+Le débit couvre la capture jusqu’à la publication de la base locale. À la clôture du relevé, le SHA-256 du disque entier n’était pas disponible et la tâche de delta avait atteint son délai d’attente. [Reprise de la qualification](../STATUS.md#qualification-de-w10-rebond)
 
 ### Précopie par le contrôleur sur images RAW
 
@@ -205,7 +205,121 @@ dans le répertoire cible du job et appelle `gpt-apply-offline` pour créer
 `candidate.raw`. La phase de vérification relit le candidat et compare son
 SHA-256 avant la publication de la génération par le contrôleur. Toute précopie
 suivante utilise le candidat de la génération précédemment validée comme base.
-Prévoir l’espace nécessaire au candidat complet et aux deltas dans les deux
-répertoires. Le profil de cette procédure est une cible fichier avec des images
-stables. L’écriture vers un volume Proxmox et la bascule avec démarrage restent
-à raccorder et à qualifier pour ce parcours disque entier.
+Prévoir l’espace nécessaire au candidat et aux deltas dans les deux
+répertoires. Privilégier un SSD pour le transit. Sur un système de fichiers
+compatible, le candidat RAW conserve sa taille logique et les plages
+entièrement nulles restent creuses. Pour importer sur le nœud Proxmox, exécuter le hook sur ce nœud avec les
+droits locaux nécessaires à `qm` et à la lecture du volume. Ajouter un objet
+`proxmoxImport` à l’entrée cible avec `vmId`, `name` et `storage` égal à
+`F-SSD02`. Réserver une VM arrêtée avec `onboot: 0`, sans interface réseau,
+avec la description exacte `MigrationAgent offline target` et sans disque de
+données ni ISO attachés. Préparer l’EFI et le TPM séparément si le profil
+Windows les exige. La phase `verify` importe le candidat, contrôle la taille
+et le SHA-256 du volume, puis l’attache en `scsi0`. Sur reprise, elle ne
+réutilise un disque déjà importé que lorsque sa taille et son empreinte
+concordent. Une nouvelle génération différente exige une nouvelle cible
+dédiée. Le démarrage et le contrôle de Windows se font depuis la console
+Proxmox après cette vérification.
+
+### Adaptateur de précopie LVM-thin sur le même pool
+
+`scripts/lvm-thin-hook.py` est un adaptateur local au nœud Proxmox pour une
+source et deux VM isolées sur le même pool LVM-thin. Il se configure à côté de
+l’exécutable dans `lvm-thin-hook.json`. Le profil utilise les champs
+`source`, `target`, `storage`, `volumeGroup`, `thinPool`,
+`stateDirectory`, `sourceDisk`, `sourceVM`, `targetVM` et
+`rehearsalVM`. Les trois VM sont distinctes et identifiées par `vmId`
+et `name`. Les deux VM de destination commencent sans disque système et
+indiquent un `diskIndex` libre. Réserver un répertoire d’état privé sur
+SSD. Donner à l’adaptateur les droits d’administration du nœud et réserver
+les volumes à cette opération.
+
+Dans la configuration des hooks du contrôleur, associer cet exécutable aux
+phases `preflight`, `capture`, `transfer`, `apply`, `verify`,
+`prepare_rehearsal`, `rehearse_delta`, `boot_rehearsal`,
+`stop_rehearsal`, `check_cutover`, `capture_final`, `transfer_final`,
+`apply_final`, `verify_final`, `boot_target` et `isolate_target` du workflow
+`rollback`. Utiliser une migration
+avec les clés source et cible du profil. La précopie publie un instantané
+en lecture seule après calcul du manifeste SHA-256 par blocs de 1 Mio. La répétition démarre un clone
+distinct. Après la répétition, le contrôleur prend un nouvel instantané,
+actualise les empreintes des blocs modifiés depuis la précopie et prépare
+le candidat final pendant que la source est encore disponible. Il estime la coupure à partir de la durée mesurée
+de la répétition, avec une marge de 60 s pour le cycle final.
+
+Après confirmation de l’arrêt de la source, le hook compare les mappings
+LVM-thin et met à jour les plages divergentes. Il compare les octets de chaque bloc touché et met à jour le manifeste
+avant démarrage. Sur un même pool, les mappings identiques désignent les
+mêmes blocs physiques et les trous communs se lisent à zéro. Le contrôleur
+publie l’empreinte du manifeste dans `diskManifestSha256`. Un instantané
+en lecture seule conserve l’état vérifié et permet de refuser un démarrage
+si le candidat a changé après la vérification. L’adaptateur vérifie les identités LVM, le
+pool et l’isolement des VM. Il exige un pool sain, sans autre réservation
+de l’instantané de métadonnées. Le profil de laboratoire utilise des VM
+sans carte réseau ni démarrage automatique. En cas d’interruption durant
+la création d’un volume ou son attachement, inspecter l’état du job et les
+volumes tagués `migration_controller` avant toute reprise. Les générations
+de précopie restent disponibles pour comparaison.
+
+Le retour arrière (`rollback`, phase `isolate_target`) n’est accepté que si la
+source est déclarée isolée et que la production n’a pas été ouverte sur la
+cible. Le hook retrouve le dossier de la dernière bascule rattaché à la
+migration et au disque cible, vérifie son manifeste, l’identité du volume,
+le binding `scsi0` et l’instantané de preuve en lecture seule. Il refuse une cible non isolée, un
+volume ou une preuve modifiés ou une source en marche. Si la cible tourne
+encore, il l’arrête proprement avec `qm shutdown --timeout 90 --forceStop 0`
+puis exige son état arrêté et celui de la source. Il ne supprime ni le volume
+cible ni la preuve ; leur préservation permet l’analyse après le retour vers
+la source.
+
+#### Résumés JSON du banc
+
+```bash
+python3 scripts/lvm-thin-hook.py migration-status dashboard.json JOB_ID --proof preuve.log
+python3 scripts/lvm-thin-hook.py lab-inventory --node pve01 --vm 128 --vm 143 \
+  --snapshot mthin-final-CZI7CYB5O5CFXUR7XXYCR7SNSG
+```
+
+`migration-status` lit un export du tableau de bord ou l’entrée standard
+avec `-`. La coupure provient des deux confirmations de transaction.
+La vérification avant démarrage provient de la chronologie du contrôleur.
+Une mesure indisponible vaut `null`, y compris l’état du CBT ETW si
+l’export ne le renseigne pas. Les arguments `--proof` référencent les
+preuves fournies par l’opérateur.
+
+`lab-inventory` s’exécute sur Proxmox avec les droits de lecture du stockage
+et des VM. Le stockage par défaut est `F-SSD02`. Répéter `--vm` et
+`--snapshot` pour cibler les VM et volumes LVM de preuve à vérifier.
+La sortie indique aussi les éléments demandés qui sont absents. Les deux
+commandes produisent chacune un objet JSON compact sur la sortie standard.
+
+#### MCP de consultation du banc
+
+Le serveur local `scripts/migration-lab-mcp.py` utilise le SDK Python MCP
+v1 et le transport stdio. Les exports du contrôleur et les chemins de
+preuve sont configurés au démarrage. L’inventaire est limité à `F-SSD02`.
+Les deux outils renvoient le même objet JSON que les commandes directes.
+
+Depuis la racine du dépôt, adapter les chemins à l’export à consulter.
+
+```bash
+venv="$HOME/.local/share/migration-lab-mcp/venv"
+control="$HOME/.local/share/migration-lab-mcp/pve01.sock"
+python3 -m venv "$venv"
+"$venv/bin/pip" install 'mcp==1.30.0'
+ssh -fNM -S "$control" -o ControlPersist=1h -o StrictHostKeyChecking=yes \
+  root@192.168.1.160
+codex mcp add migration-lab -- "$venv/bin/python" "$PWD/scripts/migration-lab-mcp.py" \
+  --dashboard /chemin/vers/dashboard.json --ssh-host root@192.168.1.160 --ssh-control "$control"
+```
+
+Le socket réutilise la connexion SSH authentifiée au banc. Relancer la
+commande SSH si elle a expiré. Avec une identité SSH déjà disponible en
+mode non interactif, `--ssh-control` devient facultatif. Sur le nœud
+Proxmox lui-même, omettre les deux options SSH.
+
+Répéter `--dashboard` pour rendre plusieurs exports consultables. Si un job
+figure dans plusieurs exports, le premier export configuré fait foi.
+L’option répétable `--proof` associe une preuve au premier export.
+Utiliser `--dashboard-proof EXPORT PREUVE` pour associer une preuve
+à un export précis parmi ceux déclarés.

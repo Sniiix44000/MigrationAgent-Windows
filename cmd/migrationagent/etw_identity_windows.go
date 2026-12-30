@@ -35,12 +35,23 @@ type etwNativeIdentityMonitor struct {
 
 func (w *etwNativeIdentityMonitor) Initial() etwDeviceIdentity { return w.initial }
 
-func (w *etwNativeIdentityMonitor) notification(action uint32) {
+func (w *etwNativeIdentityMonitor) notification(action uint32, data unsafe.Pointer, size uint32) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.count++
 	if len(w.events) < 32 {
-		w.events = append(w.events, etwIdentityNotification{Action: action, ObservedUTC: time.Now().UTC().Format(time.RFC3339Nano)})
+		event := etwIdentityNotification{Action: action, ObservedUTC: time.Now().UTC().Format(time.RFC3339Nano)}
+		// CM_NOTIFY_EVENT_DATA starts with FilterType and Reserved, followed
+		// by the union. Only read the GUID for a device-handle custom event.
+		if action == 6 && data != nil && size >= 24 {
+			b := unsafe.Slice((*byte)(data), 24)
+			if binary.LittleEndian.Uint32(b[:4]) == 1 {
+				guid := windows.GUID{Data1: binary.LittleEndian.Uint32(b[8:]), Data2: binary.LittleEndian.Uint16(b[12:]), Data3: binary.LittleEndian.Uint16(b[14:])}
+				copy(guid.Data4[:], b[16:24])
+				event.EventGUID = guid.String()
+			}
+		}
+		w.events = append(w.events, event)
 	}
 }
 
@@ -53,6 +64,14 @@ func startETWIdentityMonitor(number uint32) (etwIdentityMonitor, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open physical identity handle: %w", err)
 	}
+	// Initialize storage queries before subscribing. Windows may emit a volume
+	// mount notification during the initial query. Keep this same handle open
+	// and recheck identity after registration before starting observation.
+	preRegistered, err := queryETWHandleIdentity(handle)
+	if err != nil {
+		windows.CloseHandle(handle)
+		return nil, err
+	}
 	dll := windows.NewLazySystemDLL("cfgmgr32.dll")
 	register, unregister := dll.NewProc("CM_Register_Notification"), dll.NewProc("CM_Unregister_Notification")
 	if err := register.Find(); err != nil {
@@ -64,8 +83,8 @@ func startETWIdentityMonitor(number uint32) (etwIdentityMonitor, error) {
 		return nil, err
 	}
 	w := &etwNativeIdentityMonitor{handle: handle, unregister: unregister}
-	w.callback = windows.NewCallback(func(notify, context uintptr, action uint32, data uintptr, size uint32) uintptr {
-		w.notification(action)
+	w.callback = windows.NewCallback(func(notify, context uintptr, action uint32, data unsafe.Pointer, size uint32) uintptr {
+		w.notification(action, data, size)
 		return 0
 	})
 	filter := etwCMNotifyFilter{Size: uint32(unsafe.Sizeof(etwCMNotifyFilter{})), Type: 1, Target: uintptr(handle)}
@@ -76,6 +95,9 @@ func startETWIdentityMonitor(number uint32) (etwIdentityMonitor, error) {
 		return nil, fmt.Errorf("CM_Register_Notification CONFIGRET 0x%x", status)
 	}
 	w.initial, err = queryETWHandleIdentity(handle)
+	if err == nil && w.initial != preRegistered {
+		err = errors.New("physical disk identity changed during observer registration")
+	}
 	if err != nil {
 		_, _, _, _, closeErr := w.Close()
 		return nil, errors.Join(err, closeErr)

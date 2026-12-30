@@ -94,7 +94,7 @@ func commandFailure(step string) (string, string) {
 func commandName(args []string) string {
 	if len(args) != 0 {
 		switch args[0] {
-		case "inventory", "serve", "snapshot-info", "capture", "capture-system", "delta", "apply", "compare-cbt", "etw-qualify", "etw-identity-watch", "usn-checkpoint", "file-extents", "send", "receive",
+		case "inventory", "serve", "snapshot-info", "capture", "capture-system", "delta", "apply", "compare-cbt", "etw-qualify", "etw-identity-watch", "mft-report-offline", "mft-diff-offline", "usn-checkpoint", "file-extents", "send", "receive",
 			"gpt-info", "gpt-extract", "gpt-partition-hash", "gpt-assemble", "gpt-delta", "gpt-delta-offline", "gpt-block-manifest", "gpt-apply",
 			"gpt-apply-direct", "gpt-apply-offline", "gpt-delta-cbt", "service", "install-service", "remove-service", "upgrade-service":
 			return args[0]
@@ -133,6 +133,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, provider 
 			return runCaptureSystem(ctx, args[1:], stdout, stderr)
 		case "send", "receive":
 			return runTransfer(ctx, args, stdout, stderr)
+		case "mft-report-offline":
+			return runMFTReportOffline(ctx, args[1:], stdout, stderr)
+		case "mft-diff-offline":
+			return runMFTDiffOffline(ctx, args[1:], stdout, stderr)
 		case "gpt-delta-offline":
 			return runOfflineDelta(ctx, args[1:], stdout, stderr)
 		case "gpt-delta-cbt":
@@ -149,7 +153,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, provider 
 		return serve(ctx, stderr, provider)
 	}
 	if len(args) != 1 || args[0] != "inventory" {
-		fmt.Fprintln(stderr, "Usage: migrationagent <inventory|serve|snapshot-info|capture|capture-system|delta|apply|compare-cbt|etw-qualify|usn-checkpoint|file-extents|send|receive|gpt-info|gpt-extract|gpt-partition-hash|gpt-assemble|gpt-delta|gpt-delta-offline|gpt-delta-cbt|gpt-block-manifest|gpt-apply|gpt-apply-direct|gpt-apply-offline>")
+		fmt.Fprintln(stderr, "Usage: migrationagent <inventory|serve|snapshot-info|capture|capture-system|delta|apply|compare-cbt|etw-qualify|mft-report-offline|mft-diff-offline|usn-checkpoint|file-extents|send|receive|gpt-info|gpt-extract|gpt-partition-hash|gpt-assemble|gpt-delta|gpt-delta-offline|gpt-delta-cbt|gpt-block-manifest|gpt-apply|gpt-apply-direct|gpt-apply-offline>")
 		return 2
 	}
 

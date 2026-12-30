@@ -204,7 +204,7 @@ class DiskHookTest(unittest.TestCase):
         ), patch.object(hook, "require_network_isolation"), patch.object(
             hook, "resolve_device", return_value="/dev/test"
         ), patch.object(hook, "run") as run:
-            ready = {"diskBytes": size, "partitions": [{"number": 3, "kind": "basic"}]}
+            ready = {"diskBytes": size, "partitions": [{"number": 3, "kind": "basic-data"}]}
             run.side_effect = ["status: stopped", json.dumps(ready)]
             self.assertEqual(hook.execute(self.config, self.operation), {"verifiedTargetDisk": disk})
             agent = str(Path(self.config["agent"]).resolve())

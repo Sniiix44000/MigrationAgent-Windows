@@ -67,12 +67,14 @@ const metric = (label, value) => '<div class="metric"><span>' + html(label) + '<
 const percent = new Intl.NumberFormat('fr-FR', { style: 'percent', maximumFractionDigits: 1 });
 
 function volumeMetrics(metrics) {
-  const { bytesRead, bytesChanged, bytesSent, bytesWritten, partitionTailBytes } = metrics;
+  const { bytesRead, bytesChanged, bytesSent, bytesWritten, partitionTailBytes, sha256, diskManifestSha256 } = metrics;
   const volumes = [['Lus', bytesRead], ['Modifiés', bytesChanged], ['Transmis après compression', bytesSent],
     ['Écrits sur la cible', bytesWritten], ['Fin NTFS reconstruite', partitionTailBytes]];
   const counters = volumes.filter(([, value]) => value != null).map(([label, value]) => metric(label, bytes(value))).join('');
   const compression = bytesChanged > 0 && bytesSent != null ? metric('Réduction du volume transmis', percent.format(1 - bytesSent / bytesChanged)) : '';
-  return counters + compression;
+  const verification = (sha256 ? metric('SHA-256 vérifié', sha256) : '') +
+    (diskManifestSha256 ? metric('Empreinte du manifeste disque', diskManifestSha256) : '');
+  return counters + compression + verification;
 }
 const button = (label, action, type = '', disabled = false) => '<button type="button" class="' + type +
   '" data-action="' + action + '"' + (disabled ? ' disabled' : '') + '>' + html(label) + '</button>';
@@ -95,7 +97,7 @@ function error(message = '') {
 }
 
 async function reload(force = false) {
-  if (refreshRequest) {
+  while (refreshRequest) {
     await refreshRequest;
     if (!force) return;
   }

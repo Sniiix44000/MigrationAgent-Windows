@@ -201,7 +201,7 @@ def check_prepared_disk(agent, device, partition, migration):
     try:
         layout = json.loads(run(str(agent), "gpt-info", "-target", str(device)))
         if type(partition) is not int or not any(
-            item["number"] == partition and item["kind"] == "basic" for item in layout["partitions"]
+            item["number"] == partition and item["kind"] == "basic-data" for item in layout["partitions"]
         ):
             raise ValueError("configured system partition is absent")
         source_size = (migration.get("inventory") or {}).get("diskBytes")

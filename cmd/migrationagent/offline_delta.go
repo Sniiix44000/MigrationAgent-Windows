@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -200,12 +201,16 @@ func offlineApply(ctx context.Context, stdout io.Writer, basePath, deltaPath, ou
 	}
 	defer patch.Close()
 	if err := publishFile(output, func(file *os.File) error {
-		digest, err := replication.ApplyVerified(ctx, file, base, patch)
+		writer := &sparseOfflineImage{file: file, zero: make([]byte, 4096)}
+		digest, err := replication.ApplyVerified(ctx, writer, base, patch)
 		if err != nil {
 			return err
 		}
 		if digest != expected {
 			return errors.New("candidate SHA-256 does not match the verified source")
+		}
+		if err := file.Truncate(base.size); err != nil {
+			return err
 		}
 		info, err := file.Stat()
 		if err != nil {
@@ -223,4 +228,28 @@ func offlineApply(ctx context.Context, stdout io.Writer, basePath, deltaPath, ou
 		FinalSHA256         string `json:"finalSha256"`
 		ElapsedMilliseconds int64  `json:"elapsedMilliseconds"`
 	}{hex.EncodeToString(expected[:]), time.Since(started).Milliseconds()})
+}
+
+// The destination is a new regular file, so an unwritten range reads back as zeros.
+type sparseOfflineImage struct {
+	file *os.File
+	zero []byte
+}
+
+func (image *sparseOfflineImage) Write(data []byte) (int, error) {
+	written := 0
+	for len(data) != 0 {
+		size := min(len(data), len(image.zero))
+		block := data[:size]
+		if bytes.Equal(block, image.zero[:size]) {
+			if _, err := image.file.Seek(int64(size), io.SeekCurrent); err != nil {
+				return written, err
+			}
+		} else if n, err := image.file.Write(block); err != nil {
+			return written + n, err
+		}
+		written += size
+		data = data[size:]
+	}
+	return written, nil
 }

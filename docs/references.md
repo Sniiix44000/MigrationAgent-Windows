@@ -1,4 +1,8 @@
-# Étude de BackupZit, UrBackup et DiskClone
+# Références techniques
+
+Le [comparatif des méthodes CBT](cbt-comparatif.md) examine les produits de sauvegarde et de migration, leurs mécanismes de reprise et les limites de chaque approche. Le [plan de qualification](windows-p2v-rd.md#ordre-des-travaux) en déduit les travaux à réaliser sur notre agent.
+
+## Étude de BackupZit, UrBackup et DiskClone
 
 L’examen a porté sur des fichiers publics et leurs notices. L’agent utilise la bibliothèque standard Go, PowerShell 5.1 et les interfaces Windows documentées. Ces projets servent de références de conception. Le choix de la licence du nouveau dépôt reste à décider.
 

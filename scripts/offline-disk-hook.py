@@ -1,12 +1,14 @@
 #!/usr/bin/python3
 """Run the controller's precopy workflow on offline, whole-disk GPT images."""
 
+import fcntl
 import hashlib
 import json
 import os
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -66,8 +68,8 @@ def transfer(source, destination):
     return destination.stat().st_size
 
 
-def run_agent(agent, *args):
-    with subprocess.Popen([agent, *args], stdout=subprocess.PIPE, text=True) as process:
+def run_command(*args):
+    with subprocess.Popen(args, stdout=subprocess.PIPE, text=True) as process:
         try:
             stdout, _ = process.communicate(timeout=6900)
         except (InterruptedError, subprocess.TimeoutExpired):
@@ -75,8 +77,12 @@ def run_agent(agent, *args):
             process.wait()
             raise
         if process.returncode:
-            raise ValueError("disk agent rejected the operation")
-    return json.loads(stdout)
+            raise ValueError(f"{Path(args[0]).name} rejected the operation")
+    return stdout
+
+
+def run_agent(agent, *args):
+    return json.loads(run_command(agent, *args))
 
 
 def verify_delta(path, size, base_sha, final_sha):
@@ -87,6 +93,60 @@ def verify_delta(path, size, base_sha, final_sha):
     if (header[:8] != b"MAWDLT02" or int.from_bytes(header[8:16], "little") != size
             or header[16:48].hex() != base_sha or header[48:80].hex() != final_sha):
         raise ValueError("delta header differs from the configured disk generation")
+
+
+def stopped_vm(vmid, name):
+    qm = "/usr/sbin/qm"
+    if run_command(qm, "status", vmid).strip() != "status: stopped":
+        raise ValueError("Proxmox target must be stopped")
+    vm = dict(line.split(": ", 1) for line in run_command(qm, "config", vmid).splitlines()
+              if ": " in line)
+    if (vm.get("name") != name or vm.get("description") != "MigrationAgent offline target"
+            or vm.get("onboot") != "0"
+            or any(re.fullmatch(r"net[0-9]+", key) for key in vm)):
+        raise ValueError("Proxmox target must be reserved for migration and isolated")
+    return vm
+
+
+def importable_disks(vm):
+    return {key: value.split(",", 1)[0] for key, value in vm.items()
+            if re.fullmatch(r"(?:scsi|sata|virtio|ide|unused)[0-9]+", key)}
+
+
+def import_proxmox(config, candidate, size, expected):
+    vmid = str(config["vmId"])
+    name = config["name"]
+    storage = config["storage"]
+    if not re.fullmatch(r"[1-9][0-9]{2,8}", vmid) or storage != "F-SSD02":
+        raise ValueError("invalid Proxmox target or storage")
+    qm = "/usr/sbin/qm"
+    vm = stopped_vm(vmid, name)
+    disks = importable_disks(vm)
+    if not disks:
+        run_command(qm, "disk", "import", vmid, str(candidate), storage)
+        vm = stopped_vm(vmid, name)
+        disks = importable_disks(vm)
+    if len(disks) != 1:
+        raise ValueError("Proxmox target must have exactly one imported disk")
+    slot, volume = next(iter(disks.items()))
+    if ((slot != "scsi0" and not re.fullmatch(r"unused[0-9]+", slot))
+            or not re.fullmatch(rf"{storage}:vm-{vmid}-disk-[0-9]+", volume)):
+        raise ValueError("unexpected Proxmox disk binding")
+    device = Path(run_command("/usr/sbin/pvesm", "path", volume).strip())
+    if (not device.is_absolute() or not stat.S_ISBLK(device.stat().st_mode)
+            or int(run_command("/usr/sbin/blockdev", "--getsize64", str(device))) != size):
+        raise ValueError("invalid imported block device geometry")
+    with device.open("rb") as stream:
+        if hashlib.file_digest(stream, "sha256").hexdigest() != expected:
+            raise ValueError("imported Proxmox volume differs from the verified source")
+    if slot != "scsi0":
+        vm = stopped_vm(vmid, name)
+        if vm.get(slot, "").split(",", 1)[0] != volume or "scsi0" in vm:
+            raise ValueError("Proxmox disk binding changed during verification")
+        run_command(qm, "set", vmid, "--scsi0", volume)
+    vm = stopped_vm(vmid, name)
+    if vm.get("scsi0", "").split(",", 1)[0] != volume:
+        raise ValueError("Proxmox attachment did not persist")
 
 
 def execute(config, operation):
@@ -124,7 +184,12 @@ def execute(config, operation):
     if size <= 0 or size != base.stat().st_size:
         raise ValueError("whole-disk image sizes differ")
 
+    proxmox = target.get("proxmoxImport")
+    if proxmox is not None and proxmox["storage"] != migration["storage"]:
+        raise ValueError("Proxmox storage differs from the migration")
     if phase == "preflight":
+        if proxmox is not None:
+            stopped_vm(str(proxmox["vmId"]), proxmox["name"])
         return {}
 
     identifier = job_id(operation["jobId"])
@@ -167,6 +232,11 @@ def execute(config, operation):
     if file_digest(candidate) != final_sha:
         print(json.dumps({"errorCode": "whole_disk_hash"}))
         raise ValueError("read-back SHA-256 differs from the configured whole-disk source")
+    if proxmox is not None:
+        lock_path = Path("/run/lock") / ("migration-offline-" + job_id(str(proxmox["vmId"])) + ".lock")
+        with lock_path.open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            import_proxmox(proxmox, candidate, size, final_sha)
     return {"sha256": final_sha}
 
 

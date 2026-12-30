@@ -416,15 +416,25 @@ func checkMetrics(phase string, m Metrics) error {
 	if phase == "check_cutover" && m.EstimatedDowntimeMillis == 0 {
 		return problem{"estimation requise"}
 	}
+	if m.DiskManifestSHA256 != "" {
+		if m.SHA256 != "" || (phase != "verify" && phase != "verify_final") || !validSHA256(m.DiskManifestSHA256) {
+			return problem{"empreinte du manifeste disque invalide ou inattendue"}
+		}
+		return nil
+	}
 	if m.SHA256 == "" && phase != "verify" && phase != "verify_final" {
 		return nil
 	}
-	if len(m.SHA256) != 64 || strings.ContainsFunc(m.SHA256, func(r rune) bool {
-		return (r < '0' || r > '9') && (r < 'a' || r > 'f') && (r < 'A' || r > 'F')
-	}) {
+	if !validSHA256(m.SHA256) {
 		return problem{"empreinte SHA-256 requise"}
 	}
 	return nil
+}
+
+func validSHA256(value string) bool {
+	return len(value) == 64 && !strings.ContainsFunc(value, func(r rune) bool {
+		return (r < '0' || r > '9') && (r < 'a' || r > 'f') && (r < 'A' || r > 'F')
+	})
 }
 
 func mergeMetrics(dst *Metrics, m Metrics) {
@@ -443,8 +453,8 @@ func mergeMetrics(dst *Metrics, m Metrics) {
 	if m.PartitionTailBytes > 0 {
 		dst.PartitionTailBytes = m.PartitionTailBytes
 	}
-	if m.SHA256 != "" {
-		dst.SHA256 = m.SHA256
+	if m.SHA256 != "" || m.DiskManifestSHA256 != "" {
+		dst.SHA256, dst.DiskManifestSHA256 = m.SHA256, m.DiskManifestSHA256
 	}
 	if m.EstimatedDowntimeMillis > 0 {
 		dst.EstimatedDowntimeMillis = m.EstimatedDowntimeMillis

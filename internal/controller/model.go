@@ -93,6 +93,7 @@ type Metrics struct {
 	BytesWritten            int64             `json:"bytesWritten,omitempty"`
 	PartitionTailBytes      int64             `json:"partitionTailBytes,omitempty"`
 	SHA256                  string            `json:"sha256,omitempty"`
+	DiskManifestSHA256      string            `json:"diskManifestSha256,omitempty"`
 	EstimatedDowntimeMillis int64             `json:"estimatedDowntimeMillis,omitempty"`
 	Inventory               *InventorySummary `json:"inventory,omitempty"`
 }
@@ -290,6 +291,7 @@ func (j *Job) enter(m *Migration, now time.Time) {
 	case "precopy", "cutover":
 		m.Generation = &Generation{At: now, JobID: j.ID, Final: j.Kind == "cutover", Metrics: j.Metrics}
 		if j.Kind == "precopy" {
+			m.LastRehearsal = nil
 			m.Generation.CaptureAndTransferMillis = precopiedSourceMillis(j.Events)
 		}
 	case "rehearsal":

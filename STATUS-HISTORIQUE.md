@@ -1,12 +1,241 @@
-# Relais technique
+# Historique des résultats et procédures
 
-**Objectif** — Répéter la précopie d’un disque système Windows GPT/UEFI vers l’hyperviseur cible, puis mesurer une bascule de laboratoire. La source est un Windows Server 2025 sous VMware avec un disque GPT de 80 Gio, des secteurs logiques de 512 octets et `C:` en partition 3.
+# Anciens points de reprise
 
-## Reprise développement — 10 décembre 2026
+Point de reprise du 30 décembre 2026. La branche locale `main` part du commit `9ab8d82`, également observé sur `origin/main` lors de l’audit. Relire `git status --short --branch` avant tout travail.
 
-**Cette section est le point de reprise courant.** Les sections suivantes conservent les états précédents et l'historique.
+## Rejeu de l’interruption du collecteur ETW
 
-### Développement et preuves nouvelles
+Le comparateur Go compilé sous Linux depuis l’arbre local a rejeté le fichier de preuve original de la sonde interrompue en phase `tracing`. Le rejeu utilise la carte de la campagne complète comme entrée de contrôle et deux chemins RAW absents. Code de sortie 1, preuve de collecte invalide, zéro octet lu sur les deux images et aucun delta produit. Le diagnostic indique que le collecteur n’a pas terminé les deux captures et l’arrêt de la trace. Le suivi ETW demeure `qualified=false` et `complete=false`. [Rapport du rejeu](../MigrationTrace-cc07ddedfd8f4074a9b45743be538f95/replay/rejection.json)
+
+## Interruption réelle, redémarrage et continuité refusée — 30 décembre 2026
+
+Sur le banc `192.168.3.32` (`WIN-CFUUIJPVB7O`), le service ponctuel `MigrationETWRunner` a lancé le collecteur avec `-WholeDisk -TraceInterruptionProbe`. La session `MigrationETWVSS-161fa8dc3a35` a démarré à 00:18:05 UTC ; le collecteur a été tué en phase `tracing`, la trace était encore présente après l'arrêt du processus, puis la session ETW a été arrêtée explicitement. **Zéro fichier RAW n'a été créé** et la preuve est restée en phase `tracing`. Le redémarrage Windows demandé à 00:18:26 UTC a eu lieu à **00:18:53 UTC**. Avant et après, le disque F: GPT NTFS de 12 Gio conserve le numéro 1, `drive-scsi1`, le GUID `{da7486ba-6f12-45d5-b41c-2887a7d8b234}`, la taille et les secteurs logiques de 512 octets, avec un état sain. Aucun cliché VSS, agent ni session `MigrationETW` n'était résiduel après le démarrage. Le nouvel observateur d'identité `watch-20261230.json` s'est terminé avec zéro notification et désinscription confirmée. Le rejeu local avec la carte `candidates.json` de la campagne `MigrationETW-80cc4a3a48cf473d8ce98332e83d76cd` et deux chemins RAW absents sort avec le code 1, `qualified=false`, zéro octet lu et le motif `physical handle observation does not enclose the entire native trace`. La continuité à travers l'interruption et le redémarrage est donc refusée ; `qualified=false`, `complete=false` et le scan intégral obligatoire sont conservés. [Preuves](../MigrationReboot-20261230/)
+
+Le volume de sortie reste insuffisant pour une nouvelle paire de 12 Gio : 5,77 Gio libres sur C: et 10,19 Gio sur G: au contrôle final, pour environ 25 Gio requis. Aucun ancien résultat n'a été supprimé. La comparaison exhaustive existante sur disque de données reste **28/28 blocs couverts**, avec 5 faux positifs et les pertes ETW nulles.
+
+## Scan intégral de repli vérifié
+
+Le 28 décembre 2026, sur la paire RAW de la campagne `MigrationETW-80cc4a3a48cf473d8ce98332e83d76cd` (disque de données F: GPT NTFS, 12 Gio, secteurs logiques de 512 octets), la commande Linux `gpt-delta-offline` a lu intégralement les deux images copiées via SMB. L’image finale du collecteur s’appelle `current.raw`. Le scan a détecté 28 blocs modifiés et produit un delta de 5 698 081 octets en 19,4 s, hors copie SMB. `gpt-apply-offline` a généré un candidat distinct en 17,5 s. `cmp` a confirmé l’égalité octet par octet sur les 12 Gio et les deux SHA-256 concordent. [Scan](../MigrationFallback-7srFmMud/scan.json) · [Application](../MigrationFallback-7srFmMud/apply.json) · [Vérification](../MigrationFallback-7srFmMud/verification.json)
+
+Le repli est ainsi vérifié sur une paire d’images existante du banc. La sonde interrompue en phase `tracing` n’avait produit aucune image. Le suivi ETW conserve `qualified=false` et `complete=false`.
+
+## Comparaison hors ligne ETW, allocation NTFS et MFT
+
+Rejeu sous Linux avec Go 1.27.5 sur la paire RAW GPT/NTFS existante de 12 Gio de la campagne `MigrationETW-80cc4a3a48cf473d8ce98332e83d76cd`. Les deux SHA-256 d’entrée concordent. Le nouveau scan a lu les deux images en entier, retrouvé **28 blocs modifiés de 1 Mio** et reproduit le delta de référence octet par octet. Le CBT ETW est resté désactivé dans le contrôleur. [Vérification des entrées](../MigrationCBTCompare-l4LZpamo/inputs-verification.txt) · [Scan intégral](../MigrationCBTCompare-l4LZpamo/full-scan.json)
+
+| Méthode | Candidats | Couverts sur 28 | Manqués | Faux positifs |
+| --- | ---: | ---: | ---: | ---: |
+| ETW seul | 21 | 16 | 12 | 5 |
+| ETW + bitmap d’allocation NTFS | 33 | 28 | 0 | 5 |
+| Prototype MFT avec corrections temporaires du parseur | 360 | 28 | 0 | 332 |
+
+Le résultat ETW seul concerne cette paire. La campagne `ntfs-matrix` antérieure avait relevé 7 omissions. La combinaison ETW et bitmap a couvert tous les blocs sur ce rejeu, avec `labMatch=true` et `qualified=false`. [ETW seul](../MigrationCBTCompare-l4LZpamo/etw-only.json) · [ETW et allocation](../MigrationCBTCompare-l4LZpamo/etw-allocation.json)
+
+L’arbre de travail contient deux fichiers NTFS aux déclarations dupliquées et plusieurs erreurs de compilation du prototype. Le rejeu a utilisé une superposition Go temporaire qui exclut `internal/ntfs/format.go` et corrige les erreurs de compilation restantes. Le prototype ainsi compilé s’arrête sur l’attribut sans nom de l’enregistrement MFT 3. Après correction temporaire de ce cas, il s’arrête sur le flux non résident vide de l’enregistrement 28. Avec les deux corrections d’analyse, il couvre les 28 blocs en indexant 299 520 octets de métadonnées par image et propose 360 Mio de candidats. Le verdict du prototype porte sur cette paire uniquement. Les corrections temporaires sont conservées dans les preuves du rejeu. [Correctifs de compilation](../MigrationCBTCompare-l4LZpamo/replay-build.patch) · [Repli du prototype](../MigrationCBTCompare-l4LZpamo/mft-replay.log) · [Correctifs d’analyse](../MigrationCBTCompare-l4LZpamo/mft-emptystream.patch) · [Mesure MFT expérimentale](../MigrationCBTCompare-l4LZpamo/mft-experimental.json)
+
+### Rejeu avec les corrections MFT intégrées
+
+Le parseur MFT accepte maintenant les attributs sans nom et les flux non résidents vides dont la liste de runs contient uniquement le terminateur. Les tests de régression couvrent ces deux cas ainsi que les offsets invalides et les géométries incohérentes. Le brouillon NTFS concurrent est conservé dans `internal/ntfs/format.go.txt`, hors compilation. Les commandes `mft-report-offline` et `mft-diff-offline` sont accessibles depuis le binaire de l’agent.
+
+Sur la même paire GPT/NTFS de 12 Gio, avec les SHA-256 d’entrée vérifiés, le binaire compilé directement depuis le dépôt a reproduit le delta du scan intégral octet par octet. ETW seul a couvert **16/28** blocs, avec **12 manqués** et **5 faux positifs**. ETW avec le bitmap NTFS a couvert **28/28**, avec **5 faux positifs**. MFT a couvert **28/28**, avec **332 faux positifs** et **299 520 octets** de métadonnées lus par image. Cette mesure MFT vaut pour la paire rejouée. Le CBT ETW reste désactivé dans le contrôleur. `go test ./...`, `go vet ./...`, compilation Windows amd64 et `git diff --check` réussis. [Vérification des entrées](../MigrationCBTCompare-Integrated-8SSqQ14i/inputs-verification.txt) · [Scan intégral](../MigrationCBTCompare-Integrated-8SSqQ14i/full-scan.json) · [ETW seul](../MigrationCBTCompare-Integrated-8SSqQ14i/etw-only.json) · [ETW et allocation](../MigrationCBTCompare-Integrated-8SSqQ14i/etw-allocation.json) · [Rapport MFT](../MigrationCBTCompare-Integrated-8SSqQ14i/mft.json)
+
+### Réduction des faux positifs MFT
+
+Sur la même paire, **320 des 332 faux positifs** proviennent du flux de l’enregistrement MFT **52**. Ses attributs résidents `$STANDARD_INFORMATION` et `$FILE_NAME` changent tandis que l’allocation `$DATA` de 320 Mio est identique. La règle qui propose toutes les plages d’un enregistrement modifié inclut ainsi 321 blocs alignés, dont un seul diffère. [Attribution par plage](../MigrationCBTCompare-Filtered-RekEtxqe/record-52.json)
+
+Le prototype conserve les **360 candidats** issus des métadonnées et compare leurs octets sur les deux RAW. Ce filtrage a lu **360 Mio par image** en **165 ms** sur ce rejeu et n’a retenu que **28 Mio**. Le contrôle exhaustif indépendant a lu **12 Gio par image** et confirmé **28/28 blocs couverts, 0 manqué, 0 faux positif**. Le gain concerne les blocs retenus et s’accompagne d’une lecture de vérification des candidats. L’absence d’omission reste un résultat de laboratoire propre à cette paire. Le CBT ETW reste désactivé dans le contrôleur et le scan exhaustif reste obligatoire. Les SHA-256 d’entrée concordent. `go test ./...`, `go vet ./...`, compilation Windows amd64 et `git diff --check` réussis. [Vérification des entrées](../MigrationCBTCompare-Filtered-RekEtxqe/inputs-verification.txt) · [Rapport MFT filtré](../MigrationCBTCompare-Filtered-RekEtxqe/mft.json)
+
+## Précopie disque entier via le contrôleur
+
+Le 29 décembre 2026, l’API du contrôleur et son moteur ont exécuté les cinq phases de précopie via le nouvel adaptateur Linux, avec les images réelles du disque F: de 12 Gio et une cible RAW. Génération publiée après vérification sur disque. Le scan a lu 24 Gio et détecté 28 Mio de blocs modifiés. Le transfert a remis un delta de 5 698 081 octets dans le répertoire cible, puis le candidat a été reconstruit en entier. Le candidat correspond octet par octet à l’image finale et les deux empreintes SHA-256 concordent. Le suivi ETW est resté désactivé. [Empreintes](../MigrationControllerOffline-VDdThHdM/verification.sha256) · [Configuration de l’adaptateur](docs/system-disk.md#précopie-par-le-contrôleur-sur-images-raw) · [Journal du contrôleur](../MigrationControllerOffline-VDdThHdM/controller.log) · [État de la génération](../MigrationControllerOffline-VDdThHdM/dashboard.json)
+
+## Import du candidat sur Proxmox F-SSD02
+
+Le 29 décembre 2026, le candidat de précopie a été transféré sur `pve01` (192.168.1.160) via SSH, vérifié par SHA-256, puis importé sur `F-SSD02:vm-127-disk-0`. La VM de test 127 `migration-offline-f-test` est arrêtée, sans carte réseau et sans démarrage automatique. `cmp` a comparé les 12 Gio du volume LVM-thin au candidat RAW sur Proxmox. Le SHA-256 du volume correspond à celui de l’image finale du banc. Le contrôleur a produit le candidat fichier et l’import Proxmox a été exécuté ensuite via SSH. [Journal d’import](../MigrationControllerOffline-VDdThHdM/proxmox-import.log) · [Vérification du volume](../MigrationControllerOffline-VDdThHdM/proxmox-verification.log)
+
+## Bascule de laboratoire du disque système
+
+Le 29 décembre 2026, un clone isolé du snapshot Windows Server 2025 de la VM 122 a démarré puis s’est arrêté proprement via ACPI. Le clone 128 a fourni les images de base et finale du disque système GPT de 62 Gio. Après l’export initial vers Data1T, les images de travail ont été déplacées sur un volume temporaire du SSD mSATA du nœud. Le contrôleur a lu 124 Gio sur les deux images complètes, détecté 653 262 848 octets modifiés et transféré 265 949 027 octets de delta. La reconstruction creuse et l’import sur `F-SSD02:vm-103-disk-2` ont abouti. L’image finale, le candidat RAW et le volume importé avaient le même SHA-256 avant démarrage (`337f2bfdbf5d659bd2f2b9ee8bdf18f2e175a9cf2bd4a34bafc3e21f9ddda9a9`). Le contrôleur a publié la génération du job `2J6DKGPXORVARCBAQCFLWOCN6S` après cette vérification. Les cinq phases ont duré 34 min 47 s, hors préparation et démarrage. Aucun CBT ETW n’a été utilisé. [Génération](../MigrationSystemBank-6gjkYVLJ/dashboard.json) · [Transit SSD](../MigrationSystemBank-6gjkYVLJ/ssd-staging.log)
+
+Le lanceur de laboratoire a ensuite démarré la VM cible 103, en UEFI et sans carte réseau. La console a atteint l’écran de verrouillage Windows. À la fin de cet essai, la VM 103 était en marche et isolée, le clone source 128 était arrêté et la VM d’origine 122 était restée en service. [Console Windows](../MigrationSystemBank-6gjkYVLJ/target-console-later.png) · [État Proxmox](../MigrationSystemBank-6gjkYVLJ/final-proxmox-state.log)
+
+Le candidat creux occupait environ 7,5 Gio sur le SSD. Les exports initiaux sur Data1T ont été conservés. Réserver en priorité un SSD pour le transit et utiliser `F-SSD02` comme cible d’import du banc. `go test ./...`, `go vet ./...` et `git diff --check` ont réussi sous Linux lors de cette reprise. [Journal du contrôleur](../MigrationSystemBank-6gjkYVLJ/controller-ssd-and-boot.log)
+
+## Contrôle Windows après démarrage
+
+Le 29 décembre 2026, Proxmox a confirmé que la VM 103 était en marche, sans carte réseau, sur `F-SSD02`, et que le clone 128 était arrêté. Depuis l’invité, QEMU Guest Agent a confirmé Windows Server 2025 Standard Evaluation x64 (build 26100). L’inventaire CIM s’est terminé avec le code 0 et a confirmé notamment les services EventLog, Winmgmt et RpcSs en cours d’exécution. Une requête complémentaire a expiré, puis la lecture de la version de Windows via le même agent a réussi.
+
+Sous Linux, les tests du contrôleur Go et les 15 tests du hook Proxmox Python ont réussi. La validation métier et la mesure de coupure attendent le choix d’une application et d’une transaction de référence.
+
+## Reprise après interruption de l’import Proxmox
+
+Le 29 décembre 2026, sur la VM jetable 129 arrêtée et isolée, un test du hook `scripts/offline-disk-hook.py` a envoyé SIGKILL au processus juste après le succès de `qm disk import`, avant vérification et attachement. Le candidat de 8 Mio était sur le SSD de transit, dans `/mnt/migration-system-ssd-eq4qzxcs/import-retry.tlgRoZ/`. Le volume `F-SSD02:vm-129-disk-0` est resté en `unused0`. Un rejeu avec une mauvaise empreinte a été refusé et a laissé le volume détaché. Avec la bonne empreinte, le hook a vérifié et attaché le même volume en `scsi0`. Une nouvelle exécution a vérifié cet attachement sans créer de disque supplémentaire. SHA-256 `5c6956f2c8f321b4075fef4b40f71705bacb78536c01d5b4bb0accbc74ca191d`. La VM 103 était toujours en marche au contrôle final.
+
+Cet essai couvre la reprise après import durable et avant attachement. Le stockage thin a signalé un surprovisionnement de sa capacité logique lors de l’import.
+
+## Interruption pendant l’écriture sur F-SSD02
+
+Le 29 décembre 2026, le hook d’import a lancé une nouvelle tentative sur la VM jetable 131 arrêtée et isolée, avec un candidat de 1 Gio sur le SSD de transit. Le banc a envoyé SIGKILL à `qemu-img convert` après 11 001 856 octets comptés par le périphérique cible. Proxmox a signalé l’échec de la copie, le hook a retourné un échec et le contrôle a confirmé l’absence de disque attaché, de disque en attente et de périphérique LVM résiduel pour la VM 131. Aucun CBT ETW n’a été utilisé.
+
+Après l’échec, la génération validée de l’essai précédent restait attachée à la VM 129 sur `F-SSD02:vm-129-disk-0`, intégralement lisible et avec le même SHA-256. La VM système isolée 103 était toujours en marche et QEMU Guest Agent a confirmé que Windows Server 2025 répondait. Le scénario couvre l’échec à l’étape d’import sur une cible distincte, avant mise en trafic. Le retour arrière d’une bascule de production après mise en trafic reste à qualifier. [Journal de l’essai](../MigrationSystemBank-6gjkYVLJ/proxmox-inflight-import.log)
+
+## Retour arrière après mise en trafic simulée
+
+Le 29 décembre 2026, sur `F-SSD02` et sans CBT ETW, une sonde TCP synthétique en boucle locale a échangé une requête et une réponse sous Windows sur la VM cible isolée 103 à 11:51:01 (Paris). Le lanceur du banc a arrêté proprement la cible, confirmé son arrêt, puis démarré le clone source isolé 128. La même sonde a réussi sur la source à 11:51:55. L’intervalle entre les deux succès est de 54 s. À la fin, la source 128 était en marche et la cible 103 arrêtée. Les deux VM étaient sans carte réseau. [Journal du retour arrière](../MigrationSystemBank-6gjkYVLJ/proxmox-simulated-rollback.log) · [Console de la source](../MigrationSystemBank-6gjkYVLJ/rollback-source.png)
+
+La sonde ne persistait aucune écriture métier. L’essai a utilisé le lanceur du banc pour le retour arrière, sans passer par l’API du contrôleur. Le test Go `TestCutoverWorkflow` a également réussi et confirme que l’API refuse le retour arrière après confirmation de l’ouverture au trafic. La mesure de coupure métier et la gestion des écritures effectuées sur la cible restent à qualifier.
+
+## Refus du retour arrière après écriture simulée
+
+Le 29 décembre 2026, sur la VM cible isolée 103, le banc a écrit le témoin `C:\ProgramData\migration-lab-rollback-persistence.txt` avec vidage forcé des buffers. Après arrêt propre et redémarrage de Windows, la lecture a retrouvé exactement `F-SSD02-VM103-WRITE-WITNESS`. Le disque système était toujours `F-SSD02:vm-103-disk-2` et le clone source 128 était arrêté. Le CBT ETW est resté désactivé. L’agent invité a nécessité plusieurs tentatives pendant le démarrage. [Journal Proxmox](../MigrationSystemBank-6gjkYVLJ/proxmox-write-rollback.log)
+
+Après l’écriture du témoin, le test local `TestCutoverWorkflow` a rejoué l’ouverture simulée au trafic et vérifié que l’API du contrôleur répondait HTTP 409 à la demande de retour arrière. Le test vérifie aussi que la cible conserve la génération finale et que la source reste clôturée dans l’état du contrôleur. Le refus API a été testé avec le simulateur du contrôleur. La persistance de l’écriture a été vérifiée séparément sur le disque réel du banc. [Journal du test API](../MigrationSystemBank-6gjkYVLJ/controller-write-rollback.log)
+
+## Mesure de coupure simulée sur F-SSD02
+
+Le 29 décembre 2026, le banc a mesuré **50,513 s** entre la dernière transaction TCP synthétique confirmée sur la source 128 à 12:00:02.298 et la première confirmée sur la cible 103 à 12:00:52.811 (Paris). Les deux VM étaient sans carte réseau, leurs disques système étaient sur `F-SSD02` et le CBT ETW est resté désactivé.
+
+Le chronomètre monotone du nœud Proxmox a pris les deux horodatages à la réception du succès de la même sonde TCP en boucle locale via QEMU Guest Agent. La source a été confirmée arrêtée à 12:00:08.130, avant le démarrage de la cible. La cible a réussi la sonde au sixième essai. À la fin, la source était arrêtée et la cible en marche.
+
+La cible utilisait le disque déjà importé. Le résultat inclut l’arrêt source, le démarrage cible et l’attente de la sonde. Le scan, le transfert et l’import du disque ont été réalisés lors de l’essai précédent. La coupure métier complète reste à mesurer avec une transaction applicative représentative et le transfert final. [Journal horodaté](../MigrationSystemBank-6gjkYVLJ/proxmox-simulated-downtime.log)
+
+## Mesure de bout en bout avec SQLite
+
+**Coupure de bout en bout mesurée à 39 min 38,517 s**, au-delà de la cible pilote de 4 à 5 minutes. Le 29 décembre 2026, la VM source isolée 128 a confirmé le commit SQLite `source-kO4IxKbh` à 12:26:40.720 (Paris). Après arrêt de la source, export, scan intégral, application et vérification, la VM cible isolée 132 a retrouvé cette ligne et confirmé le commit `target-kO4IxKbh` à 13:06:19.237. Le chronomètre monotone du nœud Proxmox a mesuré l’intervalle entre les confirmations reçues via QEMU Guest Agent. Aucun CBT ETW n’a été utilisé. [Journal horodaté](../MigrationSystemBank-6gjkYVLJ/sqlite-cutover.log)
+
+| Étape | Durée |
+| --- | ---: |
+| Arrêt confirmé de la source | 5,2 s |
+| Export et SHA-256 du disque arrêté vers le SSD de transit | 5 min 13 s |
+| Précontrôle du contrôleur | 2,8 s |
+| Scan intégral des deux images | 10 min 42 s |
+| Transfert du delta | 5,3 s |
+| Reconstruction du candidat | 10 min 25 s |
+| Vérification, import sur `F-SSD02` et lecture de contrôle | 12 min 22 s |
+| Configuration de démarrage et premier commit cible | 43 s |
+
+Le job `COIBS3MA4GB6OLFFNPJX4F6ZPK` a lu 124 Gio et transféré 350 948 706 octets de delta. Le disque final de 62 Gio et le volume `F-SSD02:vm-132-disk-2` correspondaient avant démarrage au SHA-256 `564677a5637583e24c9b19e80ffaab9e81549ab92b86b02a378c58b04b87d544`. Au contrôle final, la source 128 était arrêtée et la cible 132 en marche sans carte réseau. L’essai utilise le parcours de précopie du contrôleur sur des images RAW et un lanceur de banc pour l’arrêt et le démarrage. La base était une image conservée du clone. La charge SQLite est synthétique. [Génération vérifiée](../MigrationSystemBank-6gjkYVLJ/sqlite-cutover-dashboard.json)
+
+## Précopie LVM-thin et nouvel essai SQLite sur F-SSD02
+
+Le 29 décembre 2026, la coupure SQLite mesurée sur le banc isolé est passée de **39 min 38,5 s à 2 min 55,4 s**, sous l’objectif de 5 min. Le commit source a été confirmé à 13:38:21.009 (Paris) sur la VM 128. À 13:41:16.383, la VM 136 a confirmé la présence de la ligne source et le commit cible. Après expiration de l’attente initiale de l’agent invité, une requête rejouable a confirmé le résultat. La mesure utilise les horodatages du même hôte et s’arrête à la première confirmation observée. La source est restée arrêtée et la cible en marche sans carte réseau. Aucun CBT ETW n’a été utilisé. [Journal du banc](../MigrationSystemBank-6gjkYVLJ/sqlite-thin-precopy-retry.log) · [Confirmation SQLite](../MigrationSystemBank-6gjkYVLJ/sqlite-thin-precopy-confirmation.log)
+
+Avant le dernier commit, le lanceur a créé et attaché à la cible un instantané LVM-thin du disque source de 62 Gio sur le même pool `F-SSD02`. Après l’arrêt, `thin_delta` a relevé 346 plages, soit 35 586 048 octets. L’application, le vidage des buffers et la relecture du delta ont pris 0,9 s. Le lanceur a conservé un instantané cible en lecture seule avant démarrage. Lancé hors chemin critique, `cmp` a confirmé l’égalité octet par octet des 62 Gio de cet instantané avec le disque source arrêté. [Carte du delta](../MigrationSystemBank-6gjkYVLJ/cutover-mappings.xml) · [Comparaison intégrale](../MigrationSystemBank-6gjkYVLJ/sqlite-thin-full-compare.log)
+
+Ce résultat repose sur le partage de blocs entre deux volumes du même pool via LVM-thin. Le lanceur du banc exécute ce parcours. Le contrôleur conserve son parcours de scan intégral pour les cibles sans ce mécanisme. Lors du premier essai, le commit cible a été exécuté mais sa confirmation a expiré, puis la relance a rencontré la contrainte d’unicité. Le deuxième essai utilise une insertion rejouable et vérifie la présence des deux lignes avant de confirmer le résultat.
+
+## SHA-256 intégral avant démarrage sur F-SSD02
+
+Le 29 décembre 2026, deux nouveaux essais SQLite sur le même pool LVM-thin ont imposé l’égalité des SHA-256 complets avant le démarrage cible. Pour chacun, le banc a préparé un disque de 62 Gio avant le dernier commit sur la VM source 128, appliqué et relu environ 34 Mio de delta après l’arrêt, puis comparé les empreintes des disques source et cible à l’arrêt. Les VM cibles étaient isolées. Les deux ont retrouvé la ligne source et confirmé le commit SQLite cible. Aucun CBT ETW n’a été utilisé.
+
+| Outil SHA-256 | VM cible | Vérification intégrale | Coupure entre commits |
+| --- | ---: | ---: | ---: |
+| `sha256sum` | 138 | 4 min 49,761 s | 5 min 38,600 s |
+| `openssl dgst -sha256` | 139 | 5 min 01,312 s | 5 min 57,910 s |
+
+Les deux mesures dépassent l’objectif de 5 min avec la vérification intégrale avant démarrage. Le résultat de 2 min 55,4 s utilisait une relecture du delta avant démarrage et une comparaison intégrale hors coupure. Ces essais utilisent le lanceur du banc. Le raccordement au contrôleur doit tenir compte de son exigence de SHA-256 avant démarrage. Au dernier contrôle du lanceur, la source était arrêtée et la cible 139 avait confirmé son commit. [Journal sha256sum](../MigrationSystemBank-6gjkYVLJ/sqlite-thin-preboot-hash.log) · [Journal OpenSSL](../MigrationSystemBank-6gjkYVLJ/sqlite-thin-openssl.log)
+
+## Raccordement du contrôleur à la précopie LVM-thin
+
+Sur le banc `F-SSD02`, l’adaptateur `scripts/lvm-thin-hook.py` est raccordé aux phases de précopie, de répétition et de bascule du contrôleur. La précopie calcule un manifeste SHA-256 par blocs de 1 Mio sur un instantané en lecture seule. La vérification avant démarrage compare les blocs divergents et contrôle les mappings partagés pour les autres blocs. Le contrôleur stocke l’empreinte dans `diskManifestSha256`. Un instantané en lecture seule conserve la cible vérifiée avant démarrage. [Configuration](docs/system-disk.md#adaptateur-de-précopie-lvm-thin-sur-le-même-pool)
+
+Le premier essai intégré, du 29 au 30 décembre 2026, a réussi la bascule SQLite de la VM 128 vers la VM 140, sans CBT ETW, avec une coupure de **7 min 15,849 s**. La base datait d’avant la répétition. Le delta représentait 8,34 Gio. Son application a pris 3 min 36,8 s et la vérification 1 min 31,3 s. Le premier lancement avait atteint le garde-fou des procédures manquantes avant arrêt de la source. Une fois les procédures renseignées et la répétition refaite, un délai de l’agent invité avant clôture a nécessité la reprise du job en attente. [Journal de la bascule](../MigrationSystemBank-6gjkYVLJ/thin-manifest-cutover.log)
+
+Le 30 décembre 2026, le premier précontrôle du parcours avec rafraîchissement a refusé la bascule avec `CUTOVER_BUDGET_EXCEEDED` à 310,096 s estimées pour un budget de 300 s. La source est restée en service. Après une nouvelle répétition sur la VM 145 via le canal local de QEMU Guest Agent, le contrôleur a accepté une estimation de 275,162 s. Il a rafraîchi la base, son manifeste et le disque cible en 43,222 s, avant le dernier commit source.
+
+Le job `CZI7CYB5O5CFXUR7XXYCR7SNSG` a réussi en **2 min 47,102 s de coupure**, avec vérification avant démarrage sur `F-SSD02` et sans CBT ETW. La VM 128 a confirmé le dernier commit SQLite à 00:27:16.240 et la VM 143 a retrouvé sa ligne puis confirmé le premier commit cible à 00:30:03.343 (Paris). La vérification finale a pris 37,235 s, chiffres du contrôleur. Elle a comparé 482 344 960 octets sur les deux disques après l’application de 40 960 000 octets de delta. Le manifeste final est `3f597fa07fffd64545250ac69ccd7310611e5efa32741cb6d414c91ea21391ef`. La source était arrêtée et la cible en marche, sans carte réseau. L’API et le moteur du contrôleur ont exécuté les hooks réels sur le banc, avec un stockage d’état en mémoire et des confirmations opérateur simulées. [Journal du rejeu](../MigrationSystemBank-6gjkYVLJ/thin-refresh-sqlite.log) · [État du contrôleur](../MigrationSystemBank-6gjkYVLJ/thin-refresh-dashboard.json)
+
+Hors coupure, un `cmp` indépendant a confirmé l’égalité octet par octet des 62 Gio du disque source arrêté et de l’instantané cible scellé avant démarrage. Code de sortie 0. [Comparaison intégrale](../MigrationSystemBank-6gjkYVLJ/thin-refresh-proof-summary.log)
+
+Vérifications locales réussies sous Linux. `go test ./...`, `go vet ./...`, 4 tests Python du hook LVM-thin, 15 tests du hook Proxmox et `git diff --check`.
+
+## Retour arrière LVM-thin corrigé — 30 décembre 2026
+
+Le banc `TestThinRollbackWorkflow` a été rejoué sur `pve01` dans le lab `/mnt/migration-system-ssd-eq4qzxcs/thin-rollback-UcMxP4`, avec la copie corrigée de `sqlite-rollback-cutover.ps1` et la correction de `verify-source`. Le test complet **PASS** en **684,50 s**. Précopie `NRDOSKEEHZWE3C7O6P5RKROVAU`, répétition `QPCUVBQJTYWHZCPSSGUPDAZEVS`, cutover `BBJPZ2SI7YQOJ7A7TZCQRIZ5WP`. La coupure SQLite mesurée entre le dernier commit source et le commit cible est de **123 942 ms**. Le retour arrière `BBQTJTMA2J77SKHRD2CORML2M6` a exécuté `isolate_target` en **23,429 s** avec succès, arrêté la cible, vérifié l'arrêt de la cible et de la source, et conservé le volume `vm-148-disk-2` ainsi que la preuve `mthin-final-BBJPZ2SI7YQOJ7A7TZCQRIZ5WP`. La source a ensuite confirmé `SOURCE_ROLLBACK_OK:UcMxP4`. Le hook `scripts/lvm-thin-hook.py` et ses tests Python restent validés (10 tests du hook LVM-thin, 15 tests du hook Proxmox). [Journal](../MigrationSystemBank-6gjkYVLJ/thin-rollback-UcMxP4-test.log) · [Erreurs du hook](../MigrationSystemBank-6gjkYVLJ/thin-rollback-UcMxP4-hook-errors.log) · [Tableau de bord](../MigrationSystemBank-6gjkYVLJ/thin-rollback-UcMxP4-dashboard.json)
+
+## Nettoyage du banc
+
+Nettoyage local réversible le 30 décembre 2026. Douze éléments ont été placés dans la corbeille (environ 21 Mio), dont les caches Python, les captures PPM ayant un équivalent PNG et deux journaux vides. Les sources, tests, rapports et captures de référence sont conservés. Une copie locale des preuves du dernier essai de retour arrière a été ajoutée. Cet essai a échoué au contrôle SQLite après la remise en marche de la source. [Journal](../MigrationSystemBank-6gjkYVLJ/thin-rollback-test.log) · [État du contrôleur](../MigrationSystemBank-6gjkYVLJ/thin-rollback-dashboard.json)
+
+Sur `F-SSD02`, Proxmox a confirmé la suppression définitive des 11 anciennes VM de test 131, 132, 135, 136, 138, 139, 140, 141, 142, 144 et 145, ainsi que des 30 disques qui leur étaient attachés. L’ancienne VM 131 n’avait pas de disque. Proxmox a réattribué le VMID 131 à une nouvelle VM `migration-thin-controller-131` après la suppression. Cette VM et ses nouveaux disques ont été conservés. [Tâches Proxmox](../MigrationSystemBank-6gjkYVLJ/proxmox-cleanup-tasks.log)
+
+La source 128, la cible 143, l’instantané de référence en lecture seule `mthin-final-CZI7CYB5O5CFXUR7XXYCR7SNSG` et les VM 146 et 147 ont été retrouvés lors du contrôle final. L’espace disponible sur `F-SSD02` est passé de 178 042 478 à 196 921 595 Kio entre les deux relevés, soit environ 18 Gio de plus. [Vérification finale](../MigrationSystemBank-6gjkYVLJ/proxmox-cleanup-verification.log)
+
+## Résumés JSON du banc
+
+Deux commandes en lecture seule sont disponibles dans `scripts/lvm-thin-hook.py`. Sur `pve01`, `migration-status` a lu l’export original du job `CZI7CYB5O5CFXUR7XXYCR7SNSG` et confirmé une bascule réussie, **167 102 ms** de coupure et **37 235 ms** de vérification avant démarrage. Sur la copie locale du même export, le job refusé a remonté `CUTOVER_BUDGET_EXCEEDED` sans inventer de mesure. Le champ CBT ETW vaut `null` dans ces résumés car l’export ne contient pas cette information.
+
+Sur `pve01`, `lab-inventory` a relevé **201 130 306 962 octets libres** sur `F-SSD02` et confirmé les quatre VM demandées. La VM 128 était en marche, les VM 143, 146 et 147 arrêtées. L’instantané `mthin-final-CZI7CYB5O5CFXUR7XXYCR7SNSG` était présent en lecture seule, avec l’UUID attendu. Les 10 tests Python du hook LVM-thin ont réussi. [Commandes et format](docs/system-disk.md#résumés-json-du-banc)
+
+Le MCP local `migration-lab` est enregistré dans Codex en stdio. Le client du SDK Python MCP 1.30.0 a listé les deux outils en lecture seule et confirmé l’égalité champ par champ de leurs réponses avec les commandes directes sur `pve01`. Le résultat de bascule correspond au job de référence. L’inventaire a retrouvé les VM 128, 143, 146 et 147, l’instantané de référence en lecture seule et 200 801 047 806 octets libres lors du contrôle. Un job absent et la demande de stockage `Data1T` ont renvoyé une erreur. La connexion SSH de l’inventaire réutilise le socket local avec une expiration après une heure d’inactivité. Les 10 tests Python du hook et `git diff --check` ont réussi. [Configuration et reconnexion](docs/system-disk.md#mcp-de-consultation-du-banc)
+
+Le MCP `migration-lab` consulte désormais les exports de la bascule de référence et du rejeu de retour arrière `UcMxP4`. Les preuves sont associées à leur export. Le client MCP a renvoyé les mêmes résumés complets que la commande directe pour la bascule réussie `CZI7CYB5O5CFXUR7XXYCR7SNSG`, la bascule arrêtée avant ouverture du trafic `BBJPZ2SI7YQOJ7A7TZCQRIZ5WP` et le retour arrière réussi `BBQTJTMA2J77SKHRD2CORML2M6`. Un job absent a renvoyé une erreur. [Configuration des exports](docs/system-disk.md#mcp-de-consultation-du-banc)
+
+## Prochaine action
+
+Le retour arrière LVM-thin est qualifié sur le banc et consigné. Pour le CBT, libérer ou choisir un volume de sortie d'au moins 25 Gio libres afin de lancer une nouvelle campagne `ntfs-matrix` avec comparaison exhaustive, ou réutiliser une paire existante avec l'accord de l'opérateur. Poursuivre la qualification du parcours de production : validation applicative avec une vraie application métier, mesure de la coupure avec cette application, et contrôle de la cible après démarrage. [Plan de qualification](PLANS.md)
+
+## Derniers résultats du 28 décembre 2026
+
+Banc Windows Server 2025 à 192.168.3.32, disque de données F: GPT NTFS de 12 Gio, numéro 1, `drive-scsi1`.
+
+- Le GUID de la notification initiale était `GUID_IO_VOLUME_MOUNT`. L'initialisation du handle avant abonnement et le contrôle après abonnement ont permis une observation sans notification.
+- Comparaison complète `MigrationETW-80cc4a3a48cf473d8ce98332e83d76cd` réussie sur ce disque de laboratoire : 28/28 blocs couverts, 5 faux positifs, pertes ETW nulles, identité continue vérifiée sur l'intervalle. Preuves dans `../qualification-MigrationETW-80cc4a3a48cf473d8ce98332e83d76cd/` et son manifeste SHA-256.
+- Interruption de l'observateur `MigrationIdentity-6571c9923a044b27af4ca56b3ea1bfd0` : arrêt normal réussi, interruption et expiration refusées avant lecture RAW, fichiers de preuve préservés au redémarrage du processus. Sonde ETW `MigrationTrace-cc07ddedfd8f4074a9b45743be538f95` : collecteur interrompu, session résiduelle arrêtée, aucune image créée.
+- Binaire Windows amd64 utilisé pour la comparaison et les sondes, SHA-256 `5bf04425378b20aaeb44e9f048c01cd545f3b040facb043b4b4781549aa3024c`. Tests et vet Go réussis sous Linux, compilation Windows amd64 et arm64 et vet Windows amd64 réussis. Les tests Go Windows ont été compilés, sans exécution native.
+- `qualified=false`, `complete=false`. Le scan intégral reste obligatoire. Au contrôle après cette comparaison, aucun agent, cliché VSS ni trace MigrationETW ne restait actif. Le redémarrage du banc a fait l’objet de l’essai décrit plus bas.
+- **Validation locale**. Le relais du 28 décembre rapporte des comparaisons réussies sur images GPT synthétiques à secteurs de 512 et 4 096 octets, avec carte de blocs injectée. Le résumé local rapporte aussi le succès de `go test ./...` et `go vet ./...`. Ces résultats sont datés et leur correspondance avec toutes les modifications locales actuelles reste à vérifier. [Relais technique](#reprise-cbt-du-28-décembre-2026)
+
+## Travail local en cours
+
+Avant la création de cette documentation, le répertoire contenait 13 fichiers suivis modifiés et 5 fichiers non suivis.
+
+| Chantier | Changements à préserver |
+| --- | --- |
+| CBT et documentation | Observation de l’identité du disque, collecte du GUID de l’action 6 et contrôle autour de l’abonnement. Script de vérification du banc, comparatif CBT et outil de comparaison hors ligne. |
+| Contrôleur Web | Invalidation de la répétition précédente après une nouvelle précopie et ajustement de l’attente entre actualisations du tableau de bord, avec tests locaux associés. |
+| Précopie disque entier | Hook Linux pour la cible RAW, diagnostic et documentation dans l’index. Import intégré au hook et génération publiée après vérification du volume Proxmox. |
+| Raccordement Proxmox | Alignement du type de partition GPT attendu sur `basic-data`, avec ajustement du test Python. |
+
+## Preuves et accès
+
+- [Essai initial refusé en `identity-watch-failed`](../qualification-MigrationETW-709032c750ce452c802ea43f4d3ced89/sha256.json)
+- [Manifeste de la comparaison réussie](../qualification-MigrationETW-80cc4a3a48cf473d8ce98332e83d76cd/sha256.json) et [rapport de comparaison](../qualification-MigrationETW-80cc4a3a48cf473d8ce98332e83d76cd/output/etw-vss-disk-8800817bfb754466b60869566fb1d705/etw-compare-f3cdd7b8df0c4cd888f38fedd3c1fa51/comparison.json)
+- [État des essais d’interruption de l’observateur](../MigrationIdentity-6571c9923a044b27af4ca56b3ea1bfd0/etw-identity-interruption-c141158d8e7e40c4b829e9c56352169a/interruption-state.json) et [preuves de capture de la sonde ETW interrompue](../MigrationTrace-cc07ddedfd8f4074a9b45743be538f95/output/etw-vss-disk-158a275805584c708ed1be16ee527841/capture-evidence.json)
+
+Les liens vers le dossier parent correspondent aux artefacts locaux. Depuis un nouveau clone, demander à l’opérateur du banc les dossiers identifiés dans ces liens.
+
+## Continuité CBT après redémarrage de 192.168.3.32
+
+Windows a redémarré le 28 décembre 2026 à 22:05:52 UTC. Les inventaires avant et après concordent pour le disque F: GPT NTFS de 12 Gio. Après le démarrage, aucun agent, cliché VSS ni session MigrationETW n'était actif. Un nouvel observateur s'est terminé sans notification.
+
+Le rejeu local de la comparaison avec la trace ETW précédente et la preuve du nouvel observateur a retourné le code 1. L'intervalle de la nouvelle observation ne couvre pas l'ancienne trace. Le comparateur a rejeté le dossier avant lecture des images, avec zéro octet lu. La continuité à travers le redémarrage est refusée et le scan intégral est requis. Ce test a vérifié le rejet de la reprise CBT. Le scan intégral a ensuite été validé sur la paire RAW conservée du banc, comme décrit plus haut.
+
+Preuves dans `../MigrationReboot-1dd4a428ec8148ab9a045f9ed1b02eaa/` et `../MigrationIdentity-d88dc178613d405d85be78bd0330f343/watch.json`. Le CBT demeure `qualified=false` et `complete=false`.
+
+
+# Historique technique de qualification
+
+## Historique technique
+
+**Objectif historique** — Répéter la précopie d’un disque système Windows GPT/UEFI vers l’hyperviseur cible, puis mesurer une bascule de laboratoire. La source est un Windows Server 2025 sous VMware avec un disque GPT de 80 Gio, des secteurs logiques de 512 octets et `C:` en partition 3.
+
+### Reprise CBT du 28 décembre 2026
+
+**Décision de conception.** Le même agent doit copier les blocs d’une source physique ou virtuelle sans accès obligatoire à l’hyperviseur source et sans pilote supplémentaire. Les adaptateurs natifs restent facultatifs. Le dernier état exact inclut les écritures d’arrêt de Windows. Le contrôleur utilise encore un delta de partition à chaud. Le raccordement au chemin disque entier sous Linux reste à qualifier.
+
+**Résultats et limites.** Le [comparatif des éditeurs](docs/cbt-comparatif.md) motive une seconde piste NTFS fondée sur la comparaison de la MFT entre deux clichés. L’essai Windows antérieur a montré 7 omissions sur 19 blocs pour ETW seul malgré des compteurs nuls. ETW et allocation ont couvert 28 blocs sur 28 dans un essai de réutilisation, sur disque de données. Le contexte VSS actuel est sans writers. Conserver `qualified=false` et le balayage final intégral.
+
+**Vérifications locales du 28 décembre.** Sous Linux, les 71 tests de premier niveau des paquets agent, réplication et disque système ont réussi. Sur des images GPT synthétiques à secteurs de 512 et 4 096 octets, les trois calculs du delta reconstruisent les mêmes octets. L’omission d’un bloc et la corruption du manifeste sont rejetées. [Protocole, commandes et coûts de lecture](docs/cbt-comparatif.md#contrôle-local-du-moteur-hors-ligne). La carte est injectée. Cette étude ne comporte aucun nouvel essai sur la VM Windows et ne change pas le comportement de l’agent.
+
+**Suite.** [Ordre des travaux](docs/windows-p2v-rd.md#ordre-des-travaux) et [matrice de qualification](docs/windows-p2v-rd.md#matrice-de-qualification). Mesurer sur de vraies images les lectures de la source, de la base et de la cible. Rejouer les variantes MFT, ETW et allocation sur les mêmes données. Tester ensuite la persistance, les interruptions, la capture système et la bascule avec contrôle métier. Les états de la VM et les espaces libres indiqués dans l’historique sont datés.
+
+### Reprise développement — 10 décembre 2026
+
+Cette section conserve les mesures et les observations opérationnelles des 10 et 11 décembre.
+
+#### Développement et preuves nouvelles
 
 - **Contrôle ponctuel de session avant seconde capture, 11 décembre 15:20–15:21 UTC :** le collecteur interroge désormais sa session après démarrage et juste avant la capture finale ; un échec est enregistré dans `traceCheckFailure` avant de refuser la collecte. La sonde légère `-TraceInterruptionProbe` exerce la même fonction après arrêt externe : sur `.12`, la requête initiale d'une session active réussit, celle de la session arrêtée échoue (`trace-check-probe`), le collecteur sort code 1, aucun cliché ni image n'est créé. Contrôle final sans session, cliché ni témoin ; service supprimé et absence vérifiée. Douze preuves SHA-256 dans `work\etl-query-e8da6ef209f1466791425742ec936033`. Ce test interrompt avant la première capture ; le chemin exact avant la seconde capture n'a pas été exécuté depuis cet ajout. Une requête ponctuelle ne prouve pas la continuité ni qu'une session de même nom n'a pas été remplacée.
 - **Arrêt de la trace après première capture VSS, 11 décembre 15:14–15:17 UTC :** nouvelle sonde `-TraceStopAfterBaseProbe` limitée à une image disque, sans bitmap ni observateur. Sur `.12`, elle a terminé la première capture de 12 Gio puis arrêté la session ETW exacte ; la sonde interdit explicitement une seconde capture, même si l'arrêt ne se produit pas. Le collecteur sort avec code 1 et preuve `trace-stop-failed` ; aucun second cliché ni `current.raw`. Le rejeu local de cette preuve incomplète avec une carte antérieure est refusé avec `qualified=false`, preuve invalide et zéro octet image lu (plusieurs incohérences, dont absence de seconde capture). Aucun cliché, session ETW ou témoin du banc au contrôle final ; service ponctuel supprimé et absence vérifiée. Onze preuves hors RAW/exécutables copiées avec SHA-256 dans `work\etl-postbase-ff718c91b6084073a5d9a84e4fb3e8cb`. Ce mode expérimental provoque lui-même l'échec après une pause : il ne prouve pas une détection temps réel ni le comportement d'une collecte normale tentant une seconde capture. L'image inutile `G:\cbt-results\etl-postbase-ff718c91b6084073a5d9a84e4fb3e8cb\results\etw-vss-disk-4eff21d5584d4048b38f1ca68f846950\base.raw` occupe 12 Gio. Sa suppression distante a été refusée par le contrôle automatique (« blocked by policy ») ; l'utilisateur a été invité à la supprimer. Ne pas contourner le refus. Vérifier son existence et l'espace libre avant tout nouvel essai.
@@ -49,7 +278,7 @@
 - **Rejeu distant terminé :** `C:\cbt-results\etw-interruption-20261210\replay-12492eac504e4505a4ef774deca9dfbb`, à 09:20:40 UTC / 10:20:40 Paris. La nouvelle carte issue de l'ETL intact conserve **23/23 blocs couverts, zéro manqué, 39 candidats, 16 faux positifs**, liaison d'identité observée valide et `qualified=false`. Les deux copies tronquées sont refusées avec code 1 et **aucune carte publiée**. La trace d'origine reste inchangée. `replay-state.json` et `intact-comparison.stdout.json` font foi pour ce rejeu réussi.
 - **Validation locale réussie :** `go test ./...`, `go vet ./...`, compilation Windows amd64, compilations Linux amd64 et Windows arm64, parsing PowerShell, rejeu opt-in de la trace intacte et refus des deux copies tronquées. Windows arm64 et Linux ont seulement été compilés. `git diff --check` passe. Arbre antérieur préservé, toujours sans commit ni indexation globale.
 
-### État et prochaines étapes
+#### État et suites envisagées le 10 décembre 2026
 
 Le contrôle distant du 10 décembre retrouve `WIN-CFUUIJPVB7O`, F: NTFS sain, disque 1 non système de 2 Gio, `drive-scsi1`, même GUID GPT et disque en ligne. Aucun agent ni banc ETW actif avant la campagne. Dernier démarrage système : **9 décembre à 08:43:13 UTC** ; la VM n'a pas été redémarrée pendant cette reprise. L'espace initial sur C: était de **2,83 Gio**, insuffisant pour les 5 Gio requis par deux captures ; aucune nouvelle paire RAW n'a été créée et aucun RAW n'a été supprimé.
 
@@ -59,11 +288,11 @@ Le contrôle de fin du 10 décembre à **09:21:29 UTC / 10:21:29 Paris** confirm
 2. Prévoir un autre disque de sortie ou libérer l'espace par une opération explicite préservant les preuves avant de refaire deux captures. Recontrôler l'identité, les processus, les sessions et l'espace immédiatement avant le lancement.
 3. Étendre les réallocations, les pertes ETW et les écritures aux frontières VSS. Conserver `complete=false`, `qualified=false`, le blocage de complétude et le repli par balayage complet.
 
-## Point documentaire antérieur — 10 décembre 2026
+### Point documentaire antérieur — 10 décembre 2026
 
 Cette synthèse reprend les preuves conservées des essais du **9 décembre**. Aucun nouveau banc, redémarrage ou contrôle distant n'a été exécuté lors de cette mise à jour documentaire. Les mesures d'espace et d'état ci-dessous sont celles du dernier contrôle enregistré ; les revalider avant toute action.
 
-### Résultat de référence
+#### Résultat de référence
 
 - **Machine du banc CBT :** Windows Server 2025 `192.168.3.12`, nom `WIN-CFUUIJPVB7O`, disque de laboratoire NTFS **F:**, non système, disque physique 1 de 2 Gio, identifiant `drive-scsi1`. Sorties sur **C:**. Ne pas confondre avec W10-REBOND `192.168.3.19` ou avec le chantier historique du disque système de 80 Gio décrit plus bas.
 - **Dernier essai terminé :** `C:\cbt-results\etw-vss-disk-5aefbf9c3c6c4a8da43a25b6df1a4110`. Le rapport est `etw-compare-a082391eaf0e482392f2482a931fe516\comparison.json` : **23 blocs modifiés, 23 couverts, zéro manqué, 39 candidats, 16 faux positifs**, portée disque entier, pertes ETW nulles, `labMatch=true`, **`qualified=false`**.
@@ -71,13 +300,13 @@ Cette synthèse reprend les preuves conservées des essais du **9 décembre**. A
 - **Identité :** l'observateur natif garde le disque ouvert et surveille PnP sur toute la trace. `captureEvidence.continuousIdentityVerified=true` est limité à cette durée de vie observée du périphérique, **sans continuité prouvée après redémarrage**. La carte ETW d'origine et son SHA-256 restent inchangés.
 - **Réallocation vérifiée :** 16 clusters restent alloués dans les deux clichés, mais leurs 65 536 octets changent à l'offset disque 46 129 152. Une écriture Kernel-Disk couvre exactement cette plage dans la fenêtre de l'opération avec garde de 1 s. Ce cas ne prouve pas l'exhaustivité de toutes les réallocations.
 
-### État opérationnel à conserver
+#### État opérationnel à conserver
 
 Le contrôle négatif PnP a correctement invalidé l'observateur avec les notifications 2 et 3, alors que le numéro et le GUID finaux restaient identiques. `pnputil /restart-device` a renvoyé **3010** : la demande n'est pas un redémarrage en ligne réussi et Windows indique qu'un redémarrage système est nécessaire pour la finaliser. **La VM n'a pas été redémarrée** ; F: a été revérifié accessible et en ligne. Ne pas confondre ce contrôle avec une coupure réelle ou un hot-unplug qualifié.
 
 Au dernier contrôle, les trois services ponctuels d'identité avaient été retirés (code 1060), les témoins du banc avaient disparu de F: et **2,73 Gio** restaient libres sur C:, pour **5 Gio requis** avant une nouvelle paire de captures. Aucun RAW n'a été supprimé. Les deux RAW du dernier essai restent sur la VM ; les artefacts hors RAW et les preuves sont copiés avec vérification SHA-256 sur le poste. Les anciennes images ont été archivées en GZip, vérifiées après décompression et conservées aussi sur la VM avec compression NTFS.
 
-### Fichiers et exécution
+#### Fichiers et exécution
 
 - **Dépôt :** `C:\Users\Alvin\Documents\Agent\MigrationAgent-Windows`. Arbre de travail modifié avec de nombreux fichiers non suivis, **sans commit pour cette reprise**. Préserver les travaux antérieurs ; ne pas réinitialiser ni indexer globalement le dépôt.
 - **Preuves locales du dernier banc :** `C:\Users\Alvin\Documents\Agent\work\etw-vss-disk-5aefbf9c3c6c4a8da43a25b6df1a4110`. Lire `comparison.json` dans son sous-dossier, `capture-evidence.json`, `comparison-evidence.json`, `identity-watch.json`, `reuse-data-verification.json`, `reuse-etw-verification.json`, `operational-status.json` et `artifacts.sha256.json`.
@@ -87,7 +316,7 @@ Au dernier contrôle, les trois services ponctuels d'identité avaient été ret
 
 Les options du collecteur ayant servi au dernier banc sont `-WholeDisk -AllocationBitmaps -WatchIdentity -Workload ntfs-reuse`, avec `-LabDrive F` et un disque de sortie distinct. Ne lancer une nouvelle collecte qu'après vérification de l'identité, de l'absence de banc actif et de l'espace disponible. Le test modifie puis retire uniquement ses propres fichiers témoins sur F:.
 
-### Travail restant et validation
+#### Travail restant et validation
 
 1. Recontrôler l'état réel de `.12` et l'espace avant toute nouvelle opération ; les états JSON datés du 9 décembre ne constituent pas une mesure du 10 décembre.
 2. Préparer puis qualifier une vraie interruption de collecte et un arrêt/redémarrage : conserver les preuves avant coupure, constater la nouvelle durée de vie du périphérique et vérifier qu'une trace ou un observateur incomplet ne peut pas qualifier la génération. Un redémarrage de la VM ferme sa session RDP ; le contrôle PnP 3010 n'a pas réalisé ce test.
@@ -98,7 +327,7 @@ Validation déjà réussie le 9 décembre : suite Go complète, `go vet ./...`, 
 
 Les sections suivantes conservent les autres chantiers et l'historique détaillé ; la présente synthèse fait foi pour le point de reprise CBT.
 
-## Confiance TLS de l’agent Windows
+### Confiance TLS de l’agent Windows
 
 **Qualification du 27 novembre 2026.** Le CT 108 a été mis à jour via l’installateur et a conservé la fiche W10-REBOND. Le fichier `/etc/systemd/system/migrationcontroller.service.d/35-agent-trust.conf` fait provisionner le certificat de laboratoire avec l’enrôlement. L’ancien agent a été désinstallé et révoqué. L’agent Windows `0.0.1` tourne sur W10-REBOND (VM 106) et utilise le certificat provisionné. Le certificat de laboratoire a été retiré du magasin racine de la VM. Après redémarrage du service, le contrôleur a accepté un nouvel inventaire à 21 h 14 (Paris). La qualification couvre l’enrôlement et la remontée d’inventaire.
 
@@ -106,11 +335,11 @@ Le certificat autosigné du CT expire le 27 décembre 2026. Pour renouveler le c
 
 Un test HTTPS automatisé confirme qu’un même client, avec la seule racine provisionnée à l’enrôlement, accepte deux certificats serveur successifs émis par cette racine pour la même adresse. La suite Go complète passe. Ce test utilise une autorité éphémère et ne change pas le certificat du CT 108.
 
-## Reprendre ici
+### Campagnes et chantiers antérieurs
 
-### Suivi des blocs modifiés (CBT)
+#### Suivi des blocs modifiés (CBT)
 
-**Reprise actuelle — identité observée et réallocation exécutée, 9 décembre 2026.** Le banc `C:\cbt-results\etw-vss-disk-5aefbf9c3c6c4a8da43a25b6df1a4110` couvre **23/23 blocs modifiés, zéro manqué**, avec 39 candidats combinés et 16 faux positifs. Les pertes ETW sont nulles. Rapport `etw-compare-a082391eaf0e482392f2482a931fe516\comparison.json` ; copie vérifiée des artefacts hors RAW dans `C:\Users\Alvin\Documents\Agent\work\etw-vss-disk-5aefbf9c3c6c4a8da43a25b6df1a4110`. Le paquet utilisé est `bin/windows-etw-identity-reuse-20261209`, copié avec SHA-256 dans `C:\cbt-results\etw-identity-reuse-20261209`. Le lanceur `identity-reuse-state.json` est terminé à 17:41:06 UTC / 18:41:06 Paris. Le service `MigrationETWIdentityReuse-20261209` est retiré après arrêt.
+**Essai historique — identité observée et réallocation exécutée, 9 décembre 2026.** Le banc `C:\cbt-results\etw-vss-disk-5aefbf9c3c6c4a8da43a25b6df1a4110` couvre **23/23 blocs modifiés, zéro manqué**, avec 39 candidats combinés et 16 faux positifs. Les pertes ETW sont nulles. Rapport `etw-compare-a082391eaf0e482392f2482a931fe516\comparison.json` ; copie vérifiée des artefacts hors RAW dans `C:\Users\Alvin\Documents\Agent\work\etw-vss-disk-5aefbf9c3c6c4a8da43a25b6df1a4110`. Le paquet utilisé est `bin/windows-etw-identity-reuse-20261209`, copié avec SHA-256 dans `C:\cbt-results\etw-identity-reuse-20261209`. Le lanceur `identity-reuse-state.json` est terminé à 17:41:06 UTC / 18:41:06 Paris. Le service `MigrationETWIdentityReuse-20261209` est retiré après arrêt.
 
 **Observateur natif.** `etw-identity-watch` garde un handle de lecture sur le disque physique, s'abonne à `CM_Register_Notification` (`CM_NOTIFY_FILTER_TYPE_DEVICEHANDLE`), lit le numéro via `IOCTL_STORAGE_GET_DEVICE_NUMBER`, la taille et le GUID GPT via les IOCTL disque. Il compare le même handle avant/après, refuse toute notification, erreur, délai dépassé ou fermeture incomplète et termine sur le fichier stop créé après l'arrêt ETW. Les sorties JSON sont remplacées atomiquement ; l'ancien fichier n'est jamais écrasé au démarrage. Le collecteur l'active avec `-WatchIdentity`, conserve le rapport complet et ajoute le GUID disque aux six observations. La carte ETW conserve aussi son numéro de disque et la machine source du manifeste.
 
@@ -252,7 +481,7 @@ Le script vérifie la séparation des disques et l'espace libre, écrit puis ret
 
 **Réseau de la cible Proxmox.** Le formulaire de création propose les ponts actifs visibles sur le nœud. Les tests Go vérifient la création sans carte, la carte avec lien désactivé et le rejet d’un pont inactif. Edge à 390 et 1320 px avec API simulée a vérifié le changement de nœud, le refus de lecture et l’affichage du réseau après création. Qualifier l’inventaire des ponts et la création avec le jeton du site sur le cluster de laboratoire, puis qualifier le raccordement de la cible à l’adaptateur. [Contrôleur Web](docs/controller-web.md#décisions-et-reprise)
 
-### Reprendre la qualification de W10-REBOND
+#### Qualification de W10-REBOND
 
 **Avancement du 28 novembre 2026.** L’agent Windows expose `capture-system` pour créer une base GPT à chaud ou un delta de la partition Windows à partir d’une base RAW vérifiée. La commande exige une sortie sur un autre disque local, contrôle les deux GPT et exige que le cliché VSS expose une partition NTFS complète avec un secteur d’amorçage de secours identique au secteur principal. Elle libère le cliché avant de publier le résultat. Un changement de GPT ou de partition d’amorçage ou de récupération impose une nouvelle base. Les tests Go et `go vet` passent. Le [paquet Windows 0.0.2](bin/windows-system-capture-0.0.2/MigrationAgent-Setup.exe) est construit et prêt pour la qualification sur la VM 106. [Commandes de capture et de vérification](docs/system-disk.md#capture-à-chaud-depuis-windows)
 
@@ -311,7 +540,7 @@ Le transfert de la base s’est terminé avec le SHA-256 attendu. Après interru
 Le script de qualification `/data1t/migration-w10-8fd1ac33/qualify-target.sh` a passé `bash -n` et a été exécuté sur `pve01`; les résultats ci-dessus confirment l’application et le démarrage isolé. L’unité du récepteur est déjà arrêtée et le port 9443 est fermé. Les tâches Windows ponctuelles ne sont plus présentes. Conserver les images et rapports jusqu’à décision sur leur rétention.
 
 
-### Chantier · Installateurs et journalisation
+#### Chantier · Installateurs et journalisation
 
 Repris le 30 novembre 2026 à la demande de l’utilisateur. Les modifications antérieures présentes dans l’arbre de travail ont été conservées. Le build PowerShell Windows utilise maintenant des apostrophes ASCII dans ses erreurs et restaure les variables GOOS/GOARCH/CGO_ENABLED après compilation. Le script Inno Setup initialise les fichiers de journaux sans supprimer ceux d’une mise à niveau. Le CLI agent différencie désormais les événements de démarrage pour capture, delta, transfert, application et cycle de vie du service; les erreurs restent génériques et localisées pour éviter d’inscrire des chemins, jetons ou commandes dans les journaux.
 
@@ -338,7 +567,7 @@ Validation locale partielle : `go test` ciblé a commencé et les paquets agent 
 
 Les tests Go et `go vet` ont réussi sur un état intermédiaire comprenant les routes d’enrôlement. Relancer la suite sur l’état local actuel. L’EXE final, l’installation sur une VM Windows et l’installation Linux sous systemd restent à valider.
 
-### Première qualification sur site
+#### Première qualification sur site
 
 1. Configurer les adaptateurs avec une cible de précopie arrêtée et isolée, et une VM de répétition distincte avec son propre volume. Lancer le précontrôle sur la cible de précopie. La VM 127 décrite ci-dessus est active sur `vmbr0` et ne satisfait pas ces contrôles dans cet état.
 2. Exécuter deux précopies et vérifier la chaîne d’empreintes. Relancer un transfert terminé et vérifier qu’il transmet zéro octet.
@@ -347,7 +576,7 @@ Les tests Go et `go vet` ont réussi sur un état intermédiaire comprenant les 
 
 [Configuration du contrôleur et des adaptateurs](docs/controller-web.md) · [Commandes et contrôles du disque système](docs/system-disk.md)
 
-## Essais validés
+### Essais validés
 
 - **Reconstruction GPT hors ligne.** Les tests Go, `go vet` et les compilations Windows/Linux ont réussi lors de l’implémentation dans le commit `6de2912`. Les agencements GPT originel et reconstruit étaient identiques. La VM isolée a démarré en UEFI avec le profil CPU `x86-64-v2-AES`, puis le fichier `migration-agent-lab.txt` a été relu sur le disque monté en lecture seule.
 - **Copie initiale à chaud.** Le cliché de préqualification de `C:` a été créé en 0,83 s avec `ClientAccessible` sans writers. La mesure de cet essai indiquait une fin de vue VSS à 4 Kio de la fin GPT. Le contrôle ultérieur sur le cliché conservé a mesuré la taille GPT complète. Le script a complété cette plage par lecture du disque source et a vérifié le secteur NTFS de secours. Après reprise, 16,25 Gio ont été réutilisés et 63,75 Gio retransférés. La base assemblée de 80 Gio a passé le contrôle SHA-256 intégral et la vérification GPT.
@@ -355,7 +584,7 @@ Les tests Go et `go vet` ont réussi sur un état intermédiaire comprenant les 
 - **Delta à chaud sur clone RAW Btrfs.** Sur 80 902 blocs NTFS comparés, 32 595 différaient. Le transfert compressé a représenté 7,90 Go. L’empreinte SHA-256 de la plage VSS, la GPT et l’empreinte du fichier témoin ont été vérifiées, cette dernière sur le clone monté en lecture seule.
 - **Démarrage sur LVM-thin.** Le disque de référence hors ligne a été vérifié octet pour octet contre l’image RAW du delta. La comparaison s’est achevée côté cible malgré la coupure SSH. Un clone LVM-thin isolé a atteint l’écran de verrouillage Windows.
 
-## Delta direct sur LVM-thin
+### Delta direct sur LVM-thin
 
 Le 22 novembre 2026, la reprise a comparé les empreintes de tous les blocs du candidat avec celles du cliché VSS conservé après l’arrêt. Sur 80 804 blocs NTFS, 36 673 ont été corrigés. Leur charge utile représente 38,45 Go bruts et 16,96 Go compressés pour les lots confirmés, soit une réduction de 55,9 %. Les connexions SSH interrompues ont été relancées automatiquement.
 
@@ -370,7 +599,7 @@ Le contrôle après ouverture de session a relevé 61 services automatiques dém
 Un test fio court sur des volumes LVM-thin temporaires a mesuré 196 Mio/s en écriture séquentielle et 184 Mio/s en écriture dispersée sur F-LOCAL, contre 318 et 310 Mio/s sur F-SSD02. Les écritures dispersées utilisaient des blocs de 1 Mio avec synchronisation tous les 16 blocs. Les volumes temporaires ont été supprimés. Ces mesures ciblent le stockage et la prochaine précopie devra mesurer la chaîne complète, y compris la réception et la vérification des lots.
 
 
-## Application directe en Go
+### Application directe en Go
 
 - `gpt-apply-direct` prend en charge LVM classique et LVM-thin. La VM cible doit être arrêtée. `-check` ouvre le volume en lecture seule et estime les octets à écrire. L’application regroupe les secteurs contigus modifiés, synchronise le volume et vérifie le SHA-256 NTFS en le relisant.
 - La version optimisée prépare les plages de secteurs dans un fichier temporaire privé pendant le contrôle. Elle valide la base et le delta avant la première écriture cible, puis applique les plages sans seconde lecture de la référence ni seconde décompression. Sous Linux, `TMPDIR` doit pouvoir contenir les octets à écrire et 16 octets par plage. Les tests Go, `go vet` et la compilation Linux passent.
@@ -378,7 +607,7 @@ Un test fio court sur des volumes LVM-thin temporaires a mesuré 196 Mio/s en é
 - Référence du comparatif Windows sur F-LOCAL en LVM-thin. Sur une image de 64 Gio, la version précédente a écrit 67 109 376 octets à partir d’un delta MAWDLT01. Application en 33 min 49 s, dont 16 min 30 s de contrôle, 11 min 52 s de passe d’écriture et 5 min 27 s de vérification. Le SHA-256 et la GPT ont été validés. La VM 128 a atteint la configuration initiale de Windows en réseau isolé, puis a été supprimée avec ses deux disques à la demande de l’utilisateur.
 - Les VM 122 (référence) et 127 (candidat) restent en place. La VM 127 utilise le DHCP pour les essais uniquement. Le LVM classique disposait de 45,77 Gio libres, insuffisants pour le même essai Windows de 64 Gio.
 
-## Comparatif F-LOCAL terminé
+### Comparatif F-LOCAL terminé
 
 Sur `pve01`, la version optimisée a appliqué le même delta à la même image de 64 Gio sur F-LOCAL. L’application a pris **17 min 26 s**, soit **16 min 23 s de moins (48 %)**. La copie initiale, mesurée séparément, a pris 3 min 33 s.
 
@@ -392,7 +621,7 @@ cat /root/migration-lvm-mwryh1jb/windows-apply.json
 
 Les résultats du test synthétique sont conservés dans `/root/migration-lvm-mwryh1jb/synthetic.jsonl`.
 
-## Répétition de la transaction fichier
+### Répétition de la transaction fichier
 
 Le 22 novembre 2026, une répétition locale a utilisé deux VHD GPT temporaires de 512 Mio, une partition NTFS de 520 028 160 octets et un récepteur HTTPS sur la boucle locale. La précopie a été envoyée avant le départ du chronomètre.
 
@@ -416,7 +645,7 @@ Après la répétition locale, les anciennes VM de test 108, 110 et 124 ont ét�
 
 Le partage SMB chiffré `MigrationCutoverLab` a été préparé sur la VM 127 depuis sa console administrateur. Une règle entrante dédiée autorise le port 445 depuis le poste source de laboratoire. Le compte standard `CutoverLab0939ec` a été créé avec l’accès SMB `Change` sur ce partage et un droit NTFS de modification sur son dossier. Le SID machine est identique sur la source et sur la VM 127. Le journal système de 127 contient des événements 6167 aux heures des essais SMB, y compris avec le compte de test. Windows Server 2025 bloque cette authentification entre les deux copies. Prévoir un client de mesure distinct des deux VM, ou une transaction qui ne dépend pas de NTLM entre elles, avant de chronométrer la bascule.
 
-## Qualification du raccordement Windows
+### Qualification du raccordement Windows
 
 - Le cliché `ClientAccessible` conservé sur `C:` expose **84 729 135 104 octets**, exactement la taille de la partition GPT. Le dernier secteur du cliché est lisible et identique au secteur d’amorçage principal. Les **4 096 octets** d’écart concernent la taille du volume Windows. Ils ne sont pas absents de ce cliché. La commande `snapshot-info` donne la longueur du périphérique et contrôle la copie de secours. La reconstruction d’une fin de cliché effectivement tronquée est optionnelle et ne s’applique qu’à la géométrie NTFS vérifiée.
 - Sur un VHD GPT de **512 Mio**, deux précopies et un delta final ont été capturés par VSS, envoyés sur HTTPS en boucle locale, préparés par l’adaptateur de réception et reconstruits dans des images GPT. Chaque delta utilisait l’empreinte de la génération précédente. Les trois deltas ont transmis **175 916**, **175 341** et **173 198 octets**. Les relances ont transmis zéro octet. Le SHA-256 de la partition finale était `f1dbe16aa68f3b35923540f9eac0d329430afe22ba9a5bee18053916364ffdba`.
@@ -424,8 +653,17 @@ Le partage SMB chiffré `MigrationCutoverLab` a été préparé sur la VM 127 de
 
 [Architecture de migration](docs/architecture.md) · [Reconstruction du disque système](docs/system-disk.md) · [Feuille de route du pilote](docs/architecture.md#feuille-de-route-du-pilote)
 
-## Reprise du chantier Web Proxmox
+### Reprise du chantier Web Proxmox
 
 La création Web accepte un disque RAW vierge sur LVM ou LVM-thin pour une taille source exprimée en Gio entiers. Proxmox reçoit une seule demande de création de VM arrêtée, avec OVMF, Q35, disque EFI et `sata0`. La console relit ensuite les disques candidats sur le stockage enregistré et affiche les paramètres du volume pour l’adaptateur. La création sans disque reste disponible.
 
 Les tests Go, `go vet`, la vérification JavaScript et le parcours Edge à 390 et 1320 px avec API simulée ont réussi. Sur le cluster de laboratoire, utiliser un VMID dédié et un jeton restreint pour vérifier la création, le disque et le lien désactivé. Comparer la taille en octets de `sata0` à celle de la référence GPT vérifiée. Initialiser le disque, renseigner l’entrée autorisée dans `proxmox-disks.json`, puis vérifier le précontrôle et le refus `TARGET_BINDING` sur une entrée de test. Reprendre ensuite les deux précopies Web, la reprise HTTPS et le démarrage isolé. [Procédure opérateur](docs/controller-web.md#lire-linventaire-des-hyperviseurs)
+
+#### Reprise du 28 décembre 2026 — banc 192.168.3.32
+
+- Le premier refus d'identité provenait d'une notification personnalisée `GUID_IO_VOLUME_MOUNT` au démarrage. Le collecteur initialise désormais les requêtes sur le handle physique avant l'abonnement et recoupe l'identité après abonnement. Tout événement pendant l'observation reste bloquant. [Événements Microsoft](https://learn.microsoft.com/en-us/windows/win32/devio/device-events).
+- Essai complet `MigrationETW-80cc4a3a48cf473d8ce98332e83d76cd` : 28 blocs modifiés, 28 couverts, 0 manqué, 5 faux positifs, 33 candidats combinés. 0 événement et 0 tampon perdus selon les compteurs. Identité continue vérifiée sur l'intervalle de trace. Rapport local dans `../qualification-MigrationETW-80cc4a3a48cf473d8ce98332e83d76cd/output/etw-vss-disk-8800817bfb754466b60869566fb1d705/etw-compare-f3cdd7b8df0c4cd888f38fedd3c1fa51/comparison.json`. Les preuves hors RAW/ETL ont un manifeste SHA-256.
+- Interruption de l'observateur `../MigrationIdentity-6571c9923a044b27af4ca56b3ea1bfd0` : arrêt normal réussi, processus tué et expiration rejetés avant lecture des images. Une tentative de réutilisation du fichier de preuve a été refusée sans le modifier. Il s'agit du redémarrage du processus observateur, sans redémarrage Windows.
+- Une image de l'essai refusé précédent a été copiée sur `G:\\MigrationETW-709032c750ce452c802ea43f4d3ced89-archive\\base.raw`, vérifiée par SHA-256 avant retrait de la copie C:. Empreinte dans `archive.json` du nouvel essai. Les autres images ont été conservées. Contrôle final : aucun agent, cliché VSS ou trace MigrationETW actif.
+- `qualified=false`, `complete=false` restent requis. Le cliché disque assemblé n'est pas atomique et la continuité après redémarrage Windows reste à établir. Maintenir le scan intégral en production. Prochaines étapes : qualification de la reprise après interruption de trace et de la continuité après arrêt/redémarrage Windows sur un banc autorisé.
+- Sonde de coupure ETW `../MigrationTrace-cc07ddedfd8f4074a9b45743be538f95` : le collecteur a été terminé pendant la trace. La session appartenant à la sonde a été arrêtée explicitement, l'état conservé est `tracing`, aucune image RAW créée. Cette sonde ne démontre pas la continuité d'une trace recréée. Un intervalle manquant impose un scan intégral.

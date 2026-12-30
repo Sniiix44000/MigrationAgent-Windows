@@ -140,6 +140,38 @@ func TestCompareChangedBlocksRejectsInvalidCandidates(t *testing.T) {
 	}
 }
 
+func TestFilterChangedCandidates(t *testing.T) {
+	base := make([]byte, 3*blockSize+7)
+	current := bytes.Clone(base)
+	current[blockSize] = 1
+	current[2*blockSize] = 2 // Outside the candidate list.
+	current[len(current)-1] = 3
+
+	baseImage, currentImage := bytes.NewReader(base), bytes.NewReader(current)
+	candidates := []int64{0, blockSize, 3 * blockSize}
+	filtered, bytesRead, err := FilterChangedCandidates(t.Context(), baseImage, currentImage, candidates)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(filtered, []int64{blockSize, 3 * blockSize}) || bytesRead != 2*blockSize+7 {
+		t.Fatalf("unexpected filter output: %v, %d bytes", filtered, bytesRead)
+	}
+	stats, err := CompareChangedBlocks(t.Context(), baseImage, currentImage, filtered)
+	if err != nil || stats.MissedBlocks != 1 || stats.FalsePositive != 0 ||
+		!reflect.DeepEqual(stats.MissedBlockOffsets, []int64{2 * blockSize}) {
+		t.Fatalf("unexpected coverage audit: %+v, %v", stats, err)
+	}
+
+	if _, _, err := FilterChangedCandidates(t.Context(), baseImage, currentImage, []int64{1}); err == nil {
+		t.Fatal("accepted an unaligned candidate")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, _, err := FilterChangedCandidates(ctx, baseImage, currentImage, candidates); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected cancellation, got %v", err)
+	}
+}
+
 func TestApplyLegacyDelta(t *testing.T) {
 	base, current := []byte("old"), []byte("new")
 	var patch, result bytes.Buffer

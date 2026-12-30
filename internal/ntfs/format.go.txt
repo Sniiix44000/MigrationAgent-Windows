@@ -1,0 +1,697 @@
+// Package ntfs reads the on-disk metadata of an offline NTFS volume. It is
+// deliberately read-only and fails closed on unsupported or malformed views;
+// callers must keep a complete fallback scan when metadata is unavailable.
+package ntfs
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"slices"
+	"sort"
+	"unicode/utf16"
+)
+
+const (
+	attrStandardInformation = 0x10
+	attrAttributeList       = 0x20
+	attrFileName            = 0x30
+	attrData                = 0x80
+
+	attrFlagCompressed = 0x0001
+	attrFlagEncrypted  = 0x4000
+	attrFlagSparse     = 0x8000
+
+	maxAttributeListBytes = 16 << 20
+)
+
+// Extent is a half-open byte range on the image. Offsets include any source
+// partition offset supplied when the snapshot was read.
+type Extent struct {
+	Offset int64 `json:"offset"`
+	Length int64 `json:"length"`
+}
+
+// Attribute describes one parsed NTFS attribute segment. Size is the resident
+// value length or the non-resident real size. Extents are physical byte ranges
+// of mapped non-resident clusters; sparse runs are omitted.
+type Attribute struct {
+	Type        uint32   `json:"type"`
+	Name        string   `json:"name,omitempty"`
+	AttributeID uint16   `json:"attributeId,omitempty"`
+	Resident    bool     `json:"resident"`
+	Size        int64    `json:"size"`
+	Compressed  bool     `json:"compressed,omitempty"`
+	Sparse      bool     `json:"sparse,omitempty"`
+	Extents     []Extent `json:"extents,omitempty"`
+
+	lowestVCN    int64
+	highestVCN   int64
+	runs         []dataRun
+	residentList []byte
+}
+
+// File is the metadata for one MFT base record and all of its extension
+// records. MetadataSHA256 covers every normalized record in that object.
+type File struct {
+	RecordNumber     uint32      `json:"recordNumber"`
+	Sequence         uint16      `json:"sequence"`
+	FileReference    uint64      `json:"fileReference"`
+	Directory        bool        `json:"directory,omitempty"`
+	ExtensionRecords []uint32    `json:"extensionRecords,omitempty"`
+	RecordExtents    []Extent    `json:"recordExtents"`
+	MetadataSHA256   string      `json:"metadataSha256"`
+	Attributes       []Attribute `json:"attributes,omitempty"`
+}
+
+// Snapshot is an indexed read of the active MFT records. Files is keyed by MFT
+// record number; extension records are merged into their base file.
+type Snapshot struct {
+	SourceOffset       int64          `json:"sourceOffset"`
+	VolumeSize         int64          `json:"volumeSize"`
+	BytesPerSector     uint32         `json:"bytesPerSector"`
+	BytesPerCluster    int64          `json:"bytesPerCluster"`
+	MFTRecordSize      int64          `json:"mftRecordSize"`
+	VolumeSerial       uint64         `json:"volumeSerial"`
+	BootSHA256         string         `json:"bootSha256"`
+	MFTDataBytes       int64          `json:"mftDataBytes"`
+	MFTExtents         []Extent       `json:"mftExtents"`
+	RecordCount        uint32         `json:"recordCount"`
+	ActiveRecords      uint32         `json:"activeRecords"`
+	ExtensionRecords   uint32         `json:"extensionRecords"`
+	UnusedRecords      uint32         `json:"unusedRecords"`
+	Attributes         int            `json:"attributes"`
+	MetadataBytesRead  int64          `json:"metadataBytesRead"`
+	ElapsedMilliseconds int64         `json:"elapsedMilliseconds"`
+	Files              map[uint32]*File `json:"-"`
+}
+
+// SnapshotSummary is the bounded report exposed by the offline command.
+type SnapshotSummary struct {
+	VolumeSerial        uint64 `json:"volumeSerial"`
+	SourceOffset        int64  `json:"sourceOffset"`
+	VolumeSize          int64  `json:"volumeSize"`
+	BytesPerSector      uint32 `json:"bytesPerSector"`
+	BytesPerCluster     int64  `json:"bytesPerCluster"`
+	MFTRecordSize       int64  `json:"mftRecordSize"`
+	BootSHA256          string `json:"bootSha256"`
+	MFTDataBytes        int64  `json:"mftDataBytes"`
+	RecordCount         uint32 `json:"recordCount"`
+	ActiveRecords       uint32 `json:"activeRecords"`
+	ExtensionRecords    uint32 `json:"extensionRecords"`
+	UnusedRecords       uint32 `json:"unusedRecords"`
+	Files               int    `json:"files"`
+	Attributes          int    `json:"attributes"`
+	MetadataBytesRead   int64  `json:"metadataBytesRead"`
+	ElapsedMilliseconds int64  `json:"elapsedMilliseconds"`
+}
+
+type geometry struct {
+	sectorSize      uint32
+	clusterSize     int64
+	totalClusters   int64
+	volumeBytes     int64
+	mftLCN          int64
+	recordSize      int64
+	volumeSerial    uint64
+	bootSHA256      string
+}
+
+type dataRun struct {
+	vcn      int64
+	lcn      int64
+	clusters int64
+	sparse   bool
+}
+
+type attributeListEntry struct {
+	Type          uint32
+	Name          string
+	LowestVCN     int64
+	FileReference uint64
+	AttributeID   uint16
+}
+
+type parsedRecord struct {
+	number         uint32
+	sequence       uint16
+	flags          uint16
+	baseRef        uint64
+	digest         [sha256.Size]byte
+	attributes     []Attribute
+	attributeList  []attributeListEntry
+	recordExtents  []Extent
+}
+
+type imageReader struct {
+	image     Image
+	bytesRead int64
+}
+
+type Image interface {
+	io.ReaderAt
+	Size() int64
+}
+
+func (r *imageReader) readAt(buf []byte, offset int64) error {
+	if offset < 0 || len(buf) == 0 || offset > r.image.Size()-int64(len(buf)) {
+		return fmt.Errorf("NTFS read outside image at %d (%d bytes)", offset, len(buf))
+	}
+	n, err := r.image.ReadAt(buf, offset)
+	if n != len(buf) {
+		if err == nil {
+			err = io.ErrUnexpectedEOF
+		}
+		return fmt.Errorf("read NTFS image at %d: %w", offset, err)
+	}
+	if err != nil && !errors.Is(err, io.EOF) {
+		return fmt.Errorf("read NTFS image at %d: %w", offset, err)
+	}
+	r.bytesRead += int64(n)
+	return nil
+}
+
+func parseBoot(boot []byte, imageSize int64) (geometry, error) {
+	var g geometry
+	if len(boot) != 512 || string(boot[3:11]) != "NTFS    " || boot[510] != 0x55 || boot[511] != 0xaa {
+		return g, errors.New("volume does not have a supported NTFS boot sector")
+	}
+	bytesPerSector := uint32(binary.LittleEndian.Uint16(boot[11:13]))
+	if bytesPerSector < 512 || bytesPerSector > 4096 || bytesPerSector&(bytesPerSector-1) != 0 {
+		return g, fmt.Errorf("unsupported NTFS sector size %d", bytesPerSector)
+	}
+	sectorsPerCluster := boot[13]
+	if sectorsPerCluster == 0 || sectorsPerCluster&(sectorsPerCluster-1) != 0 {
+		return g, fmt.Errorf("invalid NTFS sectors per cluster %d", sectorsPerCluster)
+	}
+	clusterSize := int64(bytesPerSector) * int64(sectorsPerCluster)
+	if clusterSize <= 0 || clusterSize > 2<<20 {
+		return g, fmt.Errorf("unsupported NTFS cluster size %d", clusterSize)
+	}
+	totalSectors := binary.LittleEndian.Uint64(boot[40:48])
+	if totalSectors == 0 || totalSectors%uint64(sectorsPerCluster) != 0 ||
+		totalSectors > uint64(math.MaxInt64)/uint64(bytesPerSector) {
+		return g, errors.New("unsupported NTFS volume size")
+	}
+	volumeBytes := int64(totalSectors) * int64(bytesPerSector)
+	totalClusters := int64(totalSectors / uint64(sectorsPerCluster))
+	if volumeBytes <= 0 || totalClusters <= 0 || imageSize < volumeBytes {
+		return g, errors.New("NTFS volume is larger than the supplied image")
+	}
+	mftLCN := binary.LittleEndian.Uint64(boot[48:56])
+	if mftLCN >= uint64(totalClusters) {
+		return g, errors.New("NTFS MFT cluster is outside the volume")
+	}
+	mftMirrLCN := binary.LittleEndian.Uint64(boot[56:64])
+	if mftMirrLCN >= uint64(totalClusters) {
+		return g, errors.New("NTFS MFT mirror cluster is outside the volume")
+	}
+	recordSize, err := decodeRecordSize(int8(boot[64]), clusterSize)
+	if err != nil {
+		return g, err
+	}
+	if recordSize%int64(bytesPerSector) != 0 {
+		return g, fmt.Errorf("unsupported NTFS MFT record size %d for sector size %d", recordSize, bytesPerSector)
+	}
+	usnCount := recordSize/int64(bytesPerSector) + 1
+	if usnCount < 2 || usnCount > math.MaxUint16 {
+		return g, errors.New("unsupported NTFS update sequence geometry")
+	}
+	bootHash := sha256.Sum256(boot)
+	g = geometry{
+		sectorSize:   bytesPerSector,
+		clusterSize:  clusterSize,
+		totalClusters: totalClusters,
+		volumeBytes:  volumeBytes,
+		mftLCN:       int64(mftLCN),
+		recordSize:   recordSize,
+		volumeSerial: binary.LittleEndian.Uint64(boot[72:80]),
+		bootSHA256:   fmt.Sprintf("%x", bootHash[:]),
+	}
+	return g, nil
+}
+
+func decodeRecordSize(value int8, clusterSize int64) (int64, error) {
+	if value == 0 {
+		return 0, errors.New("invalid NTFS MFT record size encoding")
+	}
+	var size int64
+	if value > 0 {
+		if int64(value) > math.MaxInt64/clusterSize {
+			return 0, errors.New("NTFS MFT record size overflows")
+		}
+		size = int64(value) * clusterSize
+	} else {
+		shift := -int(value)
+		if shift < 9 || shift > 20 {
+			return 0, fmt.Errorf("unsupported NTFS MFT record size shift %d", shift)
+		}
+		size = int64(1) << uint(shift)
+	}
+	if size < 512 || size > 1<<20 || size&(size-1) != 0 {
+		return 0, fmt.Errorf("unsupported NTFS MFT record size %d", size)
+	}
+	return size, nil
+}
+
+func parseRunlist(data []byte, lowestVCN, highestVCN, totalClusters int64) ([]dataRun, error) {
+	if lowestVCN < 0 || highestVCN < lowestVCN || highestVCN >= math.MaxInt64 ||
+		totalClusters <= 0 {
+		return nil, errors.New("invalid NTFS non-resident attribute range")
+	}
+	expectedVCN := lowestVCN
+	currentLCN := int64(0)
+	runs := make([]dataRun, 0, 4)
+	terminated := false
+	for pos := 0; pos < len(data); {
+		header := data[pos]
+		pos++
+		if header == 0 {
+			terminated = true
+			break
+		}
+		lengthSize := int(header & 0x0f)
+		offsetSize := int(header >> 4)
+		if lengthSize == 0 || lengthSize > 8 || offsetSize > 8 ||
+			pos+lengthSize+offsetSize > len(data) {
+			return nil, errors.New("malformed NTFS runlist header")
+		}
+		clustersValue := decodeUnsigned(data[pos : pos+lengthSize])
+		pos += lengthSize
+		if clustersValue == 0 || clustersValue > math.MaxInt64 {
+			return nil, errors.New("invalid NTFS run length")
+		}
+		clusters := int64(clustersValue)
+		if clusters > highestVCN+1-expectedVCN {
+			return nil, errors.New("NTFS run extends past attribute highest VCN")
+		}
+		run := dataRun{vcn: expectedVCN, clusters: clusters, lcn: -1, sparse: offsetSize == 0}
+		if offsetSize != 0 {
+			delta := decodeSigned(data[pos : pos+offsetSize])
+			pos += offsetSize
+			if (delta > 0 && currentLCN > math.MaxInt64-delta) ||
+				(delta < 0 && currentLCN < math.MinInt64-delta) {
+				return nil, errors.New("NTFS run offset overflows")
+			}
+			currentLCN += delta
+			if currentLCN < 0 || currentLCN > totalClusters-clusters {
+				return nil, errors.New("NTFS run is outside the volume")
+			}
+			run.lcn = currentLCN
+		} else if offsetSize == 0 {
+			// Sparse runs consume no LCN and do not move the current LCN.
+		}
+		runs = append(runs, run)
+		expectedVCN += clusters
+	}
+	if !terminated {
+		return nil, errors.New("unterminated NTFS runlist")
+	}
+	if len(runs) == 0 || expectedVCN != highestVCN+1 {
+		return nil, errors.New("NTFS runlist does not cover the declared VCN range")
+	}
+	return runs, nil
+}
+
+func decodeUnsigned(data []byte) uint64 {
+	var value uint64
+	for i := len(data) - 1; i >= 0; i-- {
+		value = value<<8 | uint64(data[i])
+	}
+	return value
+}
+
+func decodeSigned(data []byte) int64 {
+	value := decodeUnsigned(data)
+	shift := uint(64 - 8*len(data))
+	return int64(value<<shift) >> shift
+}
+
+func parseAttribute(raw []byte, g geometry, sourceOffset int64) (Attribute, error) {
+	var a Attribute
+	if len(raw) < 16 {
+		return a, errors.New("short NTFS attribute header")
+	}
+	length := binary.LittleEndian.Uint32(raw[4:8])
+	if length < 16 || length%8 != 0 || int(length) > len(raw) {
+		return a, errors.New("invalid NTFS attribute length")
+	}
+	raw = raw[:length]
+	nonResident := raw[8]
+	if nonResident > 1 {
+		return a, errors.New("invalid NTFS attribute residency flag")
+	}
+	nameLength := int(raw[9])
+	nameOffset := int(binary.LittleEndian.Uint16(raw[10:12]))
+	flags := binary.LittleEndian.Uint16(raw[12:14])
+	if flags&attrFlagEncrypted != 0 {
+		return a, errors.New("encrypted NTFS attributes are not supported")
+	}
+	a = Attribute{
+		Type:        binary.LittleEndian.Uint32(raw[:4]),
+		AttributeID: binary.LittleEndian.Uint16(raw[14:16]),
+		Compressed:  flags&attrFlagCompressed != 0,
+		Sparse:      flags&attrFlagSparse != 0,
+	}
+	if nameLength > 0 {
+		if nameOffset < 16 || nameOffset+2*nameLength > len(raw) {
+			return a, errors.New("NTFS attribute name is outside the attribute")
+		}
+		name, err := decodeUTF16(raw[nameOffset : nameOffset+2*nameLength])
+		if err != nil {
+			return a, err
+		}
+		a.Name = name
+	}
+	if nonResident == 0 {
+		if len(raw) < 24 {
+			return a, errors.New("short resident NTFS attribute header")
+		}
+		valueLength := int(binary.LittleEndian.Uint32(raw[16:20]))
+		valueOffset := int(binary.LittleEndian.Uint16(raw[20:22]))
+		if valueOffset > len(raw) || valueLength > len(raw)-valueOffset {
+			return a, errors.New("resident NTFS attribute value is outside the attribute")
+		}
+		if valueLength > 0 && valueOffset < 24 {
+			return a, errors.New("resident NTFS attribute value overlaps its header")
+		}
+		a.Resident = true
+		a.Size = int64(valueLength)
+		if a.Type == attrAttributeList {
+			if valueLength > maxAttributeListBytes {
+				return a, errors.New("resident NTFS attribute list exceeds the size limit")
+			}
+			a.residentList = append([]byte(nil), raw[valueOffset:valueOffset+valueLength]...)
+		}
+		return a, nil
+	}
+
+	if len(raw) < 64 {
+		return a, errors.New("short non-resident NTFS attribute header")
+	}
+	lowestVCN := binary.LittleEndian.Uint64(raw[16:24])
+	highestVCN := binary.LittleEndian.Uint64(raw[24:32])
+	runOffset := int(binary.LittleEndian.Uint16(raw[32:34]))
+	allocatedSize := binary.LittleEndian.Uint64(raw[40:48])
+	realSize := binary.LittleEndian.Uint64(raw[48:56])
+	initializedSize := binary.LittleEndian.Uint64(raw[56:64])
+	if lowestVCN > math.MaxInt64 || highestVCN > math.MaxInt64 ||
+		allocatedSize > math.MaxInt64 || realSize > math.MaxInt64 || initializedSize > math.MaxInt64 ||
+		initializedSize > realSize {
+		return a, errors.New("unsupported NTFS non-resident attribute sizes")
+	}
+	if runOffset < 64 || runOffset > len(raw) {
+		return a, errors.New("NTFS runlist offset is outside the attribute")
+	}
+	runs, err := parseRunlist(raw[runOffset:], int64(lowestVCN), int64(highestVCN), g.totalClusters)
+	if err != nil {
+		return a, err
+	}
+	extents := make([]Extent, 0, len(runs))
+	for _, run := range runs {
+		if run.sparse {
+			continue
+		}
+		if run.lcn < 0 || run.clusters > g.totalClusters-run.lcn ||
+			run.clusters > math.MaxInt64/g.clusterSize {
+			return a, errors.New("NTFS data run overflows physical geometry")
+		}
+		volumeOffset := run.lcn * g.clusterSize
+		length := run.clusters * g.clusterSize
+		if volumeOffset < 0 || length <= 0 || volumeOffset > g.volumeBytes-length {
+			return a, errors.New("NTFS data run is outside the volume")
+		}
+		if sourceOffset < 0 || sourceOffset > math.MaxInt64-volumeOffset ||
+			volumeOffset+length > g.volumeBytes || sourceOffset+volumeOffset > math.MaxInt64-length {
+			return a, errors.New("NTFS extent projection overflows image offsets")
+		}
+		extents = append(extents, Extent{Offset: sourceOffset + volumeOffset, Length: length})
+	}
+	a.Resident = false
+	a.Size = int64(realSize)
+	a.lowestVCN = int64(lowestVCN)
+	a.highestVCN = int64(highestVCN)
+	a.runs = runs
+	a.Extents = normalizeExtents(extents)
+	return a, nil
+}
+
+func decodeUTF16(data []byte) (string, error) {
+	if len(data)%2 != 0 {
+		return "", errors.New("odd-length UTF-16 NTFS name")
+	}
+	units := make([]uint16, len(data)/2)
+	for i := range units {
+		units[i] = binary.LittleEndian.Uint16(data[i*2:])
+	}
+	return string(utf16.Decode(units)), nil
+}
+
+func parseAttributeList(data []byte) ([]attributeListEntry, error) {
+	entries := make([]attributeListEntry, 0, 4)
+	for pos := 0; pos < len(data); {
+		if len(data)-pos < 26 {
+			return nil, errors.New("short NTFS attribute list entry")
+		}
+		entry := data[pos:]
+		length := int(binary.LittleEndian.Uint16(entry[4:6]))
+		if length < 26 || length > len(entry) || length%8 != 0 {
+			return nil, errors.New("invalid NTFS attribute list entry length")
+		}
+		entry = entry[:length]
+		nameLength := int(entry[6])
+		nameOffset := int(entry[7])
+		lowestVCN := binary.LittleEndian.Uint64(entry[8:16])
+		if lowestVCN > math.MaxInt64 {
+			return nil, errors.New("NTFS attribute list VCN overflows")
+		}
+		parsed := attributeListEntry{
+			Type:          binary.LittleEndian.Uint32(entry[:4]),
+			LowestVCN:     int64(lowestVCN),
+			FileReference: binary.LittleEndian.Uint64(entry[16:24]),
+			AttributeID:   binary.LittleEndian.Uint16(entry[24:26]),
+		}
+		if nameLength > 0 {
+			if nameOffset < 26 || nameOffset+2*nameLength > len(entry) {
+				return nil, errors.New("NTFS attribute list name is outside its entry")
+			}
+			name, err := decodeUTF16(entry[nameOffset : nameOffset+2*nameLength])
+			if err != nil {
+				return nil, err
+			}
+			parsed.Name = name
+		}
+		entries = append(entries, parsed)
+		pos += length
+	}
+	return entries, nil
+}
+
+func readAttributeBytes(ctx context.Context, r *imageReader, g geometry, a Attribute) ([]byte, error) {
+	if a.Resident {
+		return append([]byte(nil), a.residentList...), nil
+	}
+	if a.Compressed || a.Sparse || a.lowestVCN != 0 {
+		return nil, errors.New("non-resident NTFS attribute list uses unsupported runs")
+	}
+	if a.Size < 0 || a.Size > maxAttributeListBytes {
+		return nil, errors.New("non-resident NTFS attribute list exceeds the size limit")
+	}
+	result := make([]byte, int(a.Size))
+	written := 0
+	for _, run := range a.runs {
+		if written == len(result) {
+			break
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if run.sparse {
+			return nil, errors.New("sparse run in non-resident NTFS attribute list")
+		}
+		runBytes := run.clusters * g.clusterSize
+		remaining := int64(len(result) - written)
+		take := min(runBytes, remaining)
+		if take <= 0 {
+			continue
+		}
+		offset := run.lcn*g.clusterSize + int64(written)%g.clusterSize
+		// Attribute data begins at VCN zero for the only case accepted here.
+		// runs are contiguous, so written tracks logical bytes consumed.
+		_ = offset
+		break
+	}
+	// Read logical attribute bytes from VCN zero across the runlist.
+	logical := int64(0)
+	for _, run := range a.runs {
+		if written == len(result) {
+			break
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if run.sparse {
+			return nil, errors.New("sparse run in non-resident NTFS attribute list")
+		}
+		runBytes := run.clusters * g.clusterSize
+		for within := int64(0); within < runBytes && written < len(result); {
+			if logical != int64(written) {
+				return nil, errors.New("NTFS attribute runlist is not contiguous")
+			}
+			take := min(runBytes-within, int64(len(result)-written))
+			physical := run.lcn*g.clusterSize + within
+			if err := r.readAt(result[written:written+int(take)], physical); err != nil {
+				return nil, err
+			}
+			written += int(take)
+			logical += take
+			within += take
+		}
+	}
+	if written != len(result) {
+		return nil, errors.New("non-resident NTFS attribute is shorter than its real size")
+	}
+	return result, nil
+}
+
+func parseRecord(ctx context.Context, r *imageReader, raw []byte, index uint32, g geometry, sourceOffset int64) (*parsedRecord, bool, error) {
+	if int64(len(raw)) != g.recordSize {
+		return nil, false, errors.New("wrong MFT record length")
+	}
+	if string(raw[:4]) != "FILE" {
+		return nil, false, errors.New("invalid MFT record signature")
+	}
+	normalized := append([]byte(nil), raw...)
+	usaOffset := int(binary.LittleEndian.Uint16(raw[4:6]))
+	usaCount := int(binary.LittleEndian.Uint16(raw[6:8]))
+	expectedUSA := int(g.recordSize/g.sectorSize) + 1
+	if usaCount != expectedUSA || usaOffset < 48 || usaOffset%2 != 0 ||
+		usaOffset+usaCount*2 > len(raw) {
+		return nil, false, errors.New("invalid MFT update sequence array")
+	}
+	usn := binary.LittleEndian.Uint16(raw[usaOffset : usaOffset+2])
+	for i := 1; i < usaCount; i++ {
+		tail := i*int(g.sectorSize) - 2
+		if tail < 0 || tail+2 > len(raw) {
+			return nil, false, errors.New("MFT update sequence array exceeds the record")
+		}
+		if binary.LittleEndian.Uint16(raw[tail:tail+2]) != usn {
+			return nil, false, errors.New("MFT update sequence mismatch")
+		}
+		replacement := binary.LittleEndian.Uint16(raw[usaOffset+2*i : usaOffset+2*i+2])
+		binary.LittleEndian.PutUint16(normalized[tail:tail+2], replacement)
+	}
+	sequence := binary.LittleEndian.Uint16(normalized[16:18])
+	firstAttribute := int(binary.LittleEndian.Uint16(normalized[20:22]))
+	flags := binary.LittleEndian.Uint16(normalized[22:24])
+	usedSize := binary.LittleEndian.Uint32(normalized[24:28])
+	allocatedSize := binary.LittleEndian.Uint32(normalized[28:32])
+	baseRef := binary.LittleEndian.Uint64(normalized[32:40])
+	recordNumber := binary.LittleEndian.Uint32(normalized[44:48])
+	if usedSize < uint32(firstAttribute)+4 || usedSize > uint32(g.recordSize) ||
+		allocatedSize < usedSize || allocatedSize > uint32(g.recordSize) {
+		return nil, false, errors.New("invalid MFT record sizes")
+	}
+	if firstAttribute < usaOffset+usaCount*2 || firstAttribute%8 != 0 || firstAttribute+4 > int(usedSize) {
+		return nil, false, errors.New("invalid first MFT attribute offset")
+	}
+	if flags&0x0001 == 0 {
+		return nil, false, nil
+	}
+	if recordNumber != index {
+		return nil, false, fmt.Errorf("MFT record number %d does not match slot %d", recordNumber, index)
+	}
+	rec := &parsedRecord{
+		number:   index,
+		sequence: sequence,
+		flags:    flags,
+		baseRef:  baseRef,
+	}
+	if baseRef != 0 {
+		baseNumber := baseRef & 0xffffffffffff
+		if baseNumber == uint64(index) || baseNumber > math.MaxUint32 {
+			return nil, false, errors.New("invalid MFT extension base reference")
+		}
+	}
+	pos := firstAttribute
+	for {
+		if pos+4 > int(usedSize) {
+			return nil, false, errors.New("MFT record has no attribute end marker")
+		}
+		attributeType := binary.LittleEndian.Uint32(normalized[pos : pos+4])
+		if attributeType == 0xffffffff {
+			pos += 4
+			break
+		}
+		if pos+16 > int(usedSize) {
+			return nil, false, errors.New("short MFT attribute header")
+		}
+		attributeLength := binary.LittleEndian.Uint32(normalized[pos+4 : pos+8])
+		if attributeLength < 16 || attributeLength%8 != 0 || int(attributeLength) > int(usedSize)-pos {
+			return nil, false, errors.New("MFT attribute exceeds the used record size")
+		}
+		attribute, err := parseAttribute(normalized[pos:pos+int(attributeLength)], g, sourceOffset)
+		if err != nil {
+			return nil, false, err
+		}
+		rec.attributes = append(rec.attributes, attribute)
+		pos += int(attributeLength)
+	}
+	rec.digest = sha256.Sum256(normalized)
+	for i := range rec.attributes {
+		attribute := &rec.attributes[i]
+		if attribute.Type != attrAttributeList {
+			continue
+		}
+		data, err := readAttributeBytes(ctx, r, g, *attribute)
+		if err != nil {
+			return nil, false, err
+		}
+		entries, err := parseAttributeList(data)
+		if err != nil {
+			return nil, false, err
+		}
+		rec.attributeList = append(rec.attributeList, entries...)
+	}
+	return rec, true, nil
+}
+
+func normalizeExtents(extents []Extent) []Extent {
+	if len(extents) == 0 {
+		return nil
+	}
+	out := slices.Clone(extents)
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Offset != out[j].Offset {
+			return out[i].Offset < out[j].Offset
+		}
+		return out[i].Length < out[j].Length
+	})
+	merged := out[:0]
+	for _, extent := range out {
+		if len(merged) == 0 {
+			merged = append(merged, extent)
+			continue
+		}
+		last := &merged[len(merged)-1]
+		lastEnd := last.Offset + last.Length
+		extentEnd := extent.Offset + extent.Length
+		if extent.Offset <= lastEnd {
+			if extentEnd > lastEnd {
+				last.Length = extentEnd - last.Offset
+			}
+			continue
+		}
+		merged = append(merged, extent)
+	}
+	return merged
+}
+
+func allZero(data []byte) bool {
+	return bytes.Count(data, []byte{0}) == len(data)
+}

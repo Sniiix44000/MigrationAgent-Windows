@@ -14,7 +14,10 @@ import (
 	"time"
 )
 
-const blockSize = 1 << 20
+const (
+	BlockSize = 1 << 20
+	blockSize = BlockSize
+)
 
 var (
 	deltaMagicV1 = [8]byte{'M', 'A', 'W', 'D', 'L', 'T', '0', '1'}
@@ -55,25 +58,66 @@ type CBTStats struct {
 	Matched                bool    `json:"matched"`
 }
 
+func validateCandidateBlocks(base, current Image, candidates []int64) (int64, error) {
+	size := base.Size()
+	if size <= 0 || size != current.Size() {
+		return 0, errors.New("base and current images must have the same positive size")
+	}
+	for i, offset := range candidates {
+		if offset < 0 || offset >= size || offset%blockSize != 0 ||
+			(i > 0 && offset <= candidates[i-1]) {
+			return 0, fmt.Errorf("invalid or unordered candidate block offset %d", offset)
+		}
+	}
+	return size, nil
+}
+
+// FilterChangedCandidates returns candidates whose bytes differ and the bytes
+// read from each image. It checks only the supplied offsets, so callers must
+// audit coverage separately if the input candidates are unqualified.
+func FilterChangedCandidates(ctx context.Context, base, current Image, candidates []int64) ([]int64, int64, error) {
+	size, err := validateCandidateBlocks(base, current, candidates)
+	if err != nil {
+		return nil, 0, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, 0, err
+	}
+	changed := make([]int64, 0, len(candidates))
+	var bytesRead int64
+	baseData, currentData := make([]byte, blockSize), make([]byte, blockSize)
+	for _, offset := range candidates {
+		if err := ctx.Err(); err != nil {
+			return nil, 0, err
+		}
+		length := min(int64(blockSize), size-offset)
+		original, revised := baseData[:length], currentData[:length]
+		if err := readBlock(base, original, offset); err != nil {
+			return nil, 0, fmt.Errorf("read base candidate at %d: %w", offset, err)
+		}
+		if err := readBlock(current, revised, offset); err != nil {
+			return nil, 0, fmt.Errorf("read current candidate at %d: %w", offset, err)
+		}
+		bytesRead += length
+		if !bytes.Equal(original, revised) {
+			changed = append(changed, offset)
+		}
+	}
+	return changed, bytesRead, nil
+}
+
 // CompareChangedBlocks checks whether candidate block offsets cover every
 // changed block in a complete image scan. Candidate offsets must be sorted,
 // unique, aligned to the replication block size, and within the image.
 func CompareChangedBlocks(ctx context.Context, base, current Image, candidates []int64) (CBTStats, error) {
-	size := base.Size()
-	if size <= 0 || size != current.Size() {
-		return CBTStats{}, errors.New("base and current images must have the same positive size")
+	size, err := validateCandidateBlocks(base, current, candidates)
+	if err != nil {
+		return CBTStats{}, err
 	}
 	stats := CBTStats{Size: size, CandidateBlocks: int64(len(candidates))}
-	for i, offset := range candidates {
-		if offset < 0 || offset >= size || offset%blockSize != 0 ||
-			(i > 0 && offset <= candidates[i-1]) {
-			return CBTStats{}, fmt.Errorf("invalid or unordered candidate block offset %d", offset)
-		}
-	}
-
 	candidateIndex := 0
 	currentData := make([]byte, blockSize)
-	err := scan(ctx, base, func(offset int64, original []byte) error {
+	err = scan(ctx, base, func(offset int64, original []byte) error {
 		revised := currentData[:len(original)]
 		if err := readBlock(current, revised, offset); err != nil {
 			return err
