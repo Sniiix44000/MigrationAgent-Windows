@@ -47,6 +47,7 @@ func TestRunErrors(t *testing.T) {
 		{[]string{"compare-cbt", "-offsets", "1"}, 2, "Usage of compare-cbt"},
 		{[]string{"mft-report-offline"}, 2, "Usage of mft-report-offline"},
 		{[]string{"mft-diff-offline"}, 2, "Usage of mft-diff-offline"},
+		{[]string{"mft-diff-offline", "-base", "base.raw", "-current", "current.raw", "-candidates-only", "-output", "map.json"}, 2, "Usage of mft-diff-offline"},
 	} {
 		var stdout, stderr bytes.Buffer
 		code := run(t.Context(), tc.args, &stdout, &stderr, provider)

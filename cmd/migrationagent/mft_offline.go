@@ -182,17 +182,19 @@ func runMFTDiffOffline(ctx context.Context, args []string, stdout, stderr io.Wri
 	currentPath := flags.String("current", "", "current RAW GPT disk image")
 	sector := flags.Uint("sector-size", 512, "logical sector size (512 or 4096)")
 	output := flags.String("output", "", "optional new candidate map file published only when qualified")
+	candidatesOnly := flags.Bool("candidates-only", false, "report filtered offsets for independent validation")
+	readOnlyDevices := flags.Bool("read-only-devices", false, "read two offline Linux block devices in candidate validation mode")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
 		}
 		return 2
 	}
-	if flags.NArg() != 0 || *basePath == "" || *currentPath == "" || (*sector != 512 && *sector != 4096) {
+	if flags.NArg() != 0 || *basePath == "" || *currentPath == "" || (*sector != 512 && *sector != 4096) || (*candidatesOnly && *output != "") || (*readOnlyDevices && !*candidatesOnly) {
 		flags.Usage()
 		return 2
 	}
-	report, err := buildMFTDiff(ctx, *basePath, *currentPath, uint32(*sector))
+	report, err := buildMFTDiff(ctx, *basePath, *currentPath, uint32(*sector), *candidatesOnly, *readOnlyDevices)
 	if err != nil {
 		fmt.Fprintln(stderr, "migrationagent: MFT fallback required:", err)
 		return 1
@@ -222,7 +224,7 @@ func runMFTDiffOffline(ctx context.Context, args []string, stdout, stderr io.Wri
 		fmt.Fprintln(stderr, "migrationagent:", err)
 		return 1
 	}
-	if !report.Qualified {
+	if !*candidatesOnly && !report.Qualified {
 		fmt.Fprintf(stderr, "migrationagent: MFT candidate map missed %d changed blocks; full scan required\n",
 			report.Comparison.MissedBlocks)
 		return 1
@@ -230,14 +232,20 @@ func runMFTDiffOffline(ctx context.Context, args []string, stdout, stderr io.Wri
 	return 0
 }
 
-func buildMFTDiff(ctx context.Context, basePath, currentPath string, sector uint32) (mftDiffReport, error) {
+func buildMFTDiff(ctx context.Context, basePath, currentPath string, sector uint32, candidatesOnly, readOnlyDevices bool) (mftDiffReport, error) {
 	started := time.Now()
-	base, err := openImage(basePath)
+	open := openImage
+	if readOnlyDevices {
+		open = func(path string) (*localImage, error) {
+			return openOfflineSource(path, sector)
+		}
+	}
+	base, err := open(basePath)
 	if err != nil {
 		return mftDiffReport{}, err
 	}
 	defer base.Close()
-	current, err := openImage(currentPath)
+	current, err := open(currentPath)
 	if err != nil {
 		return mftDiffReport{}, err
 	}
@@ -329,6 +337,11 @@ func buildMFTDiff(ctx context.Context, basePath, currentPath string, sector uint
 	}
 	report.CandidateBlockCount = len(candidates)
 	report.CandidateBlockOffsets = candidates
+
+	if candidatesOnly {
+		report.ElapsedMilliseconds = time.Since(started).Milliseconds()
+		return report, nil
+	}
 
 	scanStarted := time.Now()
 	comparison, err := replication.CompareChangedBlocks(ctx, base, current, candidates)

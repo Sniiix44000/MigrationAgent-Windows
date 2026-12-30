@@ -63,6 +63,35 @@ def block_manifest(device, size):
     return hashes
 
 
+def validate_precopy_mft(agent, pool, baseline, current, size, hashes):
+    actual = {index * IO_SIZE for index, (before, after) in enumerate(zip(baseline["blocks"], hashes))
+              if before != after}
+    result = {"mode": "validation", "generationSource": "full_scan", "actualBlocks": len(actual)}
+    try:
+        base_device = pool.device(baseline["volume"])
+        current_device = pool.device(current)
+        require(check_geometry(base_device, current_device) == size, "MFT device size changed")
+        sector = int(run("/usr/sbin/blockdev", "--getss", str(current_device)))
+        report = json.loads(run(str(agent), "mft-diff-offline", "-candidates-only", "-read-only-devices",
+                                "-base", str(base_device), "-current", str(current_device),
+                                "-sector-size", str(sector), timeout=120))
+        offsets = report["candidateBlockOffsets"]
+        require(report["provider"] == "ntfs-mft-offline" and report["diskBytes"] == size
+                and report["sectorSize"] == sector and isinstance(offsets, list)
+                and len(offsets) == report["candidateBlockCount"]
+                and all(type(offset) is int and 0 <= offset < size and offset % IO_SIZE == 0
+                        for offset in offsets), "invalid MFT validation report")
+        candidates = set(offsets)
+        require(len(candidates) == len(offsets), "duplicate MFT candidates")
+    except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
+        return dict(result, status="unavailable")
+    missed, extra = actual - candidates, candidates - actual
+    return dict(result, status="mismatch" if missed or extra else "matched",
+                candidateBlocks=len(candidates), missedBlocks=len(missed),
+                falsePositiveBlocks=len(extra), missedOffsets=sorted(missed)[:64],
+                falsePositiveOffsets=sorted(extra)[:64])
+
+
 def verify_manifest(source, target, size, hashes, ranges):
     indices = set()
     for offset, length in ranges:
@@ -303,7 +332,13 @@ def execute(config, operation):
         if kind == "precopy":
             require(not migration.get("sourceFenced"), "precopy requires unfenced source")
             origin = source(False)
+            mft_validation = config.get("mftValidation", False)
+            require(type(mft_validation) is bool, "mftValidation must be a boolean")
             if phase == "preflight":
+                if mft_validation:
+                    agent = Path(config["agent"])
+                    require(agent.is_absolute() and agent.is_file() and os.access(agent, os.X_OK),
+                            "MFT validation agent must be executable")
                 vm(target_vm)
                 vm(rehearsal_vm)
                 return {}
@@ -319,7 +354,20 @@ def execute(config, operation):
             size = check_geometry(device)
             hashes = block_manifest(device, size)
             checksum = manifest_digest(size, hashes)
-            publish(record, {**data, "manifest": checksum, "size": size, "blocks": hashes})
+            verified = {**data, "manifest": checksum, "size": size, "blocks": hashes}
+            previous = migration.get("generation")
+            if mft_validation and previous is not None:
+                baseline = json.loads((directory / (identifier(previous["jobId"]) + ".json")).read_text())
+                require(not previous["final"] and baseline["migration"] == migration["id"]
+                        and baseline["kind"] == "precopy" and baseline["origin"] == origin
+                        and baseline["volume"]["readonly"] and baseline["volume"] != data["volume"]
+                        and baseline["size"] == size
+                        and manifest_digest(size, baseline["blocks"]) == baseline["manifest"]
+                        and baseline["manifest"] == previous["metrics"]["diskManifestSha256"],
+                        "MFT validation baseline differs from the verified generation")
+                verified["mftValidation"] = validate_precopy_mft(
+                    Path(config["agent"]), pool, baseline, data["volume"], size, hashes)
+            publish(record, verified)
             return {"diskManifestSha256": checksum, "bytesRead": size}
 
         generation = migration["generation"]

@@ -9,6 +9,7 @@ import re
 import shutil
 import signal
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -68,10 +69,10 @@ def transfer(source, destination):
     return destination.stat().st_size
 
 
-def run_command(*args):
+def run_command(*args, timeout=6900):
     with subprocess.Popen(args, stdout=subprocess.PIPE, text=True) as process:
         try:
-            stdout, _ = process.communicate(timeout=6900)
+            stdout, _ = process.communicate(timeout=timeout)
         except (InterruptedError, subprocess.TimeoutExpired):
             process.kill()
             process.wait()
@@ -81,8 +82,8 @@ def run_command(*args):
     return stdout
 
 
-def run_agent(agent, *args):
-    return json.loads(run_command(agent, *args))
+def run_agent(agent, *args, timeout=6900):
+    return json.loads(run_command(agent, *args, timeout=timeout))
 
 
 def verify_delta(path, size, base_sha, final_sha):
@@ -93,6 +94,58 @@ def verify_delta(path, size, base_sha, final_sha):
     if (header[:8] != b"MAWDLT02" or int.from_bytes(header[8:16], "little") != size
             or header[16:48].hex() != base_sha or header[48:80].hex() != final_sha):
         raise ValueError("delta header differs from the configured disk generation")
+
+
+def scan_offsets(path, size):
+    block_size = 1024 * 1024
+    offsets = set()
+    length = path.stat().st_size
+    with path.open("rb") as stream:
+        stream.seek(80)
+        previous = -1
+        while stream.tell() < length:
+            header = stream.read(12)
+            if len(header) != 12:
+                raise ValueError("truncated scan delta block")
+            offset, compressed = struct.unpack("<qI", header)
+            if not previous < offset < size or offset % block_size:
+                raise ValueError("invalid scan delta offset")
+            block_length = min(block_size, size - offset)
+            if compressed >= block_length or stream.seek(compressed or block_length, os.SEEK_CUR) > length:
+                raise ValueError("invalid scan delta block length")
+            offsets.add(offset)
+            previous = offset
+    return offsets
+
+
+def validate_mft(agent, base, current, sector, scanned, size, changed_blocks):
+    actual = scan_offsets(scanned, size)
+    if len(actual) != changed_blocks:
+        raise ValueError("scan delta offsets differ from the scan report")
+    result = {"mode": "validation", "deltaSource": "full_scan", "actualBlocks": len(actual)}
+    try:
+        report = run_agent(agent, "mft-diff-offline", "-candidates-only", "-base", str(base),
+                           "-current", str(current), "-sector-size", str(sector), timeout=120)
+        offsets = report["candidateBlockOffsets"]
+        if (report["provider"] != "ntfs-mft-offline" or report["diskBytes"] != size
+                or report["sectorSize"] != sector or not isinstance(offsets, list)
+                or len(offsets) != report["candidateBlockCount"]
+                or any(type(offset) is not int or not 0 <= offset < size
+                       or offset % (1024 * 1024) for offset in offsets)):
+            raise ValueError("invalid MFT validation report")
+        candidates = set(offsets)
+        if len(candidates) != len(offsets):
+            raise ValueError("duplicate MFT candidates")
+    except InterruptedError:
+        raise
+    except (KeyError, OSError, TypeError, ValueError, subprocess.SubprocessError):
+        return dict(result, status="unavailable")
+    missed = actual - candidates
+    extra = candidates - actual
+    return dict(result, status="mismatch" if missed or extra else "matched",
+                candidateBlocks=len(candidates), missedBlocks=len(missed),
+                falsePositiveBlocks=len(extra), missedOffsets=sorted(missed)[:64],
+                falsePositiveOffsets=sorted(extra)[:64])
 
 
 def stopped_vm(vmid, name):
@@ -184,6 +237,10 @@ def execute(config, operation):
     if size <= 0 or size != base.stat().st_size:
         raise ValueError("whole-disk image sizes differ")
 
+    mft_validation = target.get("mftValidation", False)
+    if type(mft_validation) is not bool:
+        raise ValueError("mftValidation must be a boolean")
+
     proxmox = target.get("proxmoxImport")
     if proxmox is not None and proxmox["storage"] != migration["storage"]:
         raise ValueError("Proxmox storage differs from the migration")
@@ -213,6 +270,17 @@ def execute(config, operation):
             if (report["finalSha256"] != final_sha or report["currentBytesRead"] != size
                     or report["baseBytesRead"] != size):
                 raise ValueError("scan did not verify both complete disk images")
+            if mft_validation:
+                verify_delta(scanned, size, base_sha, final_sha)
+                validation = validate_mft(agent, base, current, sector, scanned, size,
+                                          report["changedBlocks"])
+                evidence = Path(scratch) / "mft-validation.json"
+                with evidence.open("w", encoding="utf-8") as stream:
+                    json.dump(validation, stream)
+                    stream.write("\n")
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                os.replace(evidence, work_job / evidence.name)
             os.replace(scanned, captured)
             sync_directory(work_job)
         return {"bytesRead": 2 * size, "bytesChanged": report["changedBytes"]}

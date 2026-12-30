@@ -198,6 +198,7 @@ suivants pour chaque cible fichier.
 | `baseImage`, `baseSHA256` | Image RAW GPT de départ et empreinte indépendante. |
 | `sourceImage`, `sourceSHA256` | Image RAW GPT finale stable et empreinte indépendante. |
 | `sectorSize` | Taille de secteur logique, 512 ou 4 096 octets. |
+| `mftValidation` | Booléen facultatif, désactivé par défaut. Compare les candidats MFT filtrés aux offsets du delta exhaustif. |
 | `work`, `destination` | Répertoires absolus distincts, accessibles au hook et réservés à ses artefacts. |
 
 Le hook appelle `gpt-delta-offline` avec les deux images complètes, copie le delta
@@ -205,6 +206,13 @@ dans le répertoire cible du job et appelle `gpt-apply-offline` pour créer
 `candidate.raw`. La phase de vérification relit le candidat et compare son
 SHA-256 avant la publication de la génération par le contrôleur. Toute précopie
 suivante utilise le candidat de la génération précédemment validée comme base.
+
+Avec `mftValidation` activé, le hook écrit `mft-validation.json` dans le
+répertoire de travail du job. Le rapport indique si les offsets concordent,
+divergent ou si l’analyse MFT est indisponible. Le delta exhaustif alimente
+le transfert et la reconstruction dans les trois cas. Ce réglage ne qualifie
+pas le CBT ETW.
+
 Prévoir l’espace nécessaire au candidat et aux deltas dans les deux
 répertoires. Privilégier un SSD pour le transit. Sur un système de fichiers
 compatible, le candidat RAW conserve sa taille logique et les plages
@@ -246,6 +254,15 @@ distinct. Après la répétition, le contrôleur prend un nouvel instantané,
 actualise les empreintes des blocs modifiés depuis la précopie et prépare
 le candidat final pendant que la source est encore disponible. Il estime la coupure à partir de la durée mesurée
 de la répétition, avec une marge de 60 s pour le cycle final.
+
+Le profil peut activer `mftValidation` et définir `agent` sur le chemin
+absolu du binaire Linux `migrationagent`. La première précopie forme la
+référence. À partir de la suivante, la comparaison des deux manifestes
+exhaustifs fournit les offsets de référence. L’agent lit les deux instantanés
+en lecture seule et fournit les candidats MFT filtrés. Le rapport figure
+dans `mftValidation` dans le fichier d’état du job. La génération publiée
+utilise le manifeste exhaustif, y compris en cas d’écart ou d’indisponibilité
+de l’analyse MFT.
 
 Après confirmation de l’arrêt de la source, le hook compare les mappings
 LVM-thin et met à jour les plages divergentes. Il compare les octets de chaque bloc touché et met à jour le manifeste
