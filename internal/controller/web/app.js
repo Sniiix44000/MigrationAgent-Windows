@@ -525,7 +525,7 @@ function renderMigrationList() {
     return (!filter || group[filter]) && [m.name, m.source, m.target, m.storage].some(value => searchText(value).includes(query));
   });
   const order = $('migration-order').value;
-  const nextCopy = m => (!m.productionOnTarget && m.nextCopyAt && Date.parse(m.nextCopyAt)) || Infinity;
+  const nextCopy = m => (!m.productionOnTarget && !m.sourceFenced && m.nextCopyAt && Date.parse(m.nextCopyAt)) || Infinity;
   if (order === 'name') matches.sort((a, b) => nameOrder.compare(a.name, b.name));
   if (order === 'next') matches.sort((a, b) => nextCopy(a) - nextCopy(b) || nameOrder.compare(a.name, b.name));
   const count = matches.length + (matches.length === 1 ? ' migration' : ' migrations');
@@ -546,7 +546,8 @@ function renderMigrationList() {
       html(m.name) + '</button></th><td>' + html(m.source) + '</td><td>' + html(m.target) +
       '<small>' + html(m.storage) + '</small></td><td><span class="pill ' + html(state) + '">' + html(status) +
       '</span></td><td>' + (last ? html(jobs[last.kind]) + '<small>' + html(date(last.startedAt)) + '</small>' : '—') +
-      '</td><td>' + (m.nextCopyAt && !m.productionOnTarget ? html(date(m.nextCopyAt)) : '—') + '</td></tr>';
+      '</td><td>' + (m.nextCopyAt && m.sourceFenced && !m.productionOnTarget ? 'Suspendue' :
+        m.nextCopyAt && !m.productionOnTarget ? html(date(m.nextCopyAt)) : '—') + '</td></tr>';
   }).join('');
   const markup = rows ? '<table><thead><tr><th scope="col">Migration</th><th scope="col">Source</th><th scope="col">Cible / stockage</th>' +
     '<th scope="col">État</th><th scope="col">Dernière opération</th><th scope="col">Prochaine précopie</th></tr></thead><tbody>' + rows + '</tbody></table>' :
@@ -816,7 +817,9 @@ function detail(m, operation) {
     '<section class="info-group"><h3>Dernière génération vérifiée</h3><div class="metrics">' + generationVolumes + '</div></section>' : '';
   const generationAge = generation ? '<div class="metric"><span>Âge de la génération vérifiée</span><strong><time data-start="' +
     html(generation.at) + '"></time></strong></div>' : '';
-  const nextCopy = m.nextCopyAt && !m.productionOnTarget ? '<p class="info-note">Prochaine précopie le ' + html(date(m.nextCopyAt)) + '</p>' : '';
+  const nextCopy = m.nextCopyAt && !m.productionOnTarget ?
+    '<p class="info-note">' + (m.sourceFenced ? 'Précopie suspendue pendant l’isolement de la source' :
+      'Prochaine précopie le ' + html(date(m.nextCopyAt))) + '</p>' : '';
   const isolationNotice = m.sourceFenced && !m.productionOnTarget ?
     '<p class="isolation-notice" role="status"><strong>Source isolée</strong> ' +
     'La mise en service sur la cible reste à confirmer. ' +
