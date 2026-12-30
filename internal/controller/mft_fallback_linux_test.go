@@ -1,0 +1,152 @@
+package controller
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+)
+
+func TestOfflinePrecopyFallsBackOnMFTOmissions(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds the agent and generates local NTFS images")
+	}
+	for _, tool := range []string{"go", "/usr/bin/python3", "mkntfs", "ntfscp", "sfdisk", "cmp"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skipf("offline NTFS integration test requires %s: %v", tool, err)
+		}
+	}
+	repo, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	run := func(t *testing.T, cwd, name string, args ...string) {
+		t.Helper()
+		cmd := exec.CommandContext(t.Context(), name, args...)
+		cmd.Dir = cwd
+		if output, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%s %v: %v\n%s", name, args, err, output)
+		}
+	}
+	run(t, dir, "/usr/bin/python3", filepath.Join(repo, "internal/controller/testdata/mft-omissions.py"))
+	agent := filepath.Join(dir, "migrationagent")
+	run(t, repo, "go", "build", "-o", agent, "./cmd/migrationagent")
+	hookScript, err := os.ReadFile(filepath.Join(repo, "scripts/offline-disk-hook.py"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := filepath.Join(dir, "base.raw")
+	baseSHA := digestMFTTestImage(t, base)
+
+	for _, tc := range []struct {
+		name   string
+		missed int
+	}{
+		{"named-stream", 3},
+		{"nonresident-64k", 3},
+		{"partition-gap", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			caseDir := t.TempDir()
+			work := filepath.Join(caseDir, "work")
+			destination := filepath.Join(caseDir, "destination")
+			for _, path := range []string{work, destination} {
+				if err := os.Mkdir(path, 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			hook := filepath.Join(caseDir, "offline-disk-hook.py")
+			if err := os.WriteFile(hook, hookScript, 0700); err != nil {
+				t.Fatal(err)
+			}
+			final := filepath.Join(dir, tc.name+".raw")
+			finalSHA := digestMFTTestImage(t, final)
+			config, err := json.Marshal(map[string]any{
+				"agent": agent,
+				"targets": map[string]any{"local": map[string]any{
+					"source": "synthetic-ntfs", "storage": "raw", "sectorSize": 512,
+					"baseImage": base, "baseSHA256": baseSHA,
+					"sourceImage": final, "sourceSHA256": finalSHA,
+					"work": work, "destination": destination, "mftValidation": true,
+				}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(caseDir, "offline-disk-hook.json"), config, 0600); err != nil {
+				t.Fatal(err)
+			}
+
+			hooks := Hooks{"preflight": hook, "capture": hook, "transfer": hook, "apply": hook, "verify": hook}
+			engine := NewEngine(new(MemoryStore), hooks, false)
+			handler := NewHandler(engine, map[string]Account{
+				"replicator": {Password: "test-password-replicator", Role: "replicate"},
+			}, false)
+			migration := fromJSON[Migration](t, request(t, handler, "POST", "/v1/migrations",
+				`{"name":"Offline MFT","source":"synthetic-ntfs","target":"local","storage":"raw","budgetSeconds":300}`,
+				"", "replicator", 201))
+			path := "/v1/migrations/" + migration.ID + "/jobs"
+			queued := fromJSON[Job](t, request(t, handler, "POST", path,
+				`{"kind":"precopy"}`, "mft-precopy", "replicator", 202))
+			runQueued(t, engine)
+			dashboard := fromJSON[Dashboard](t, request(t, handler, "GET", "/v1/dashboard", "", "", "replicator", 200))
+			if len(dashboard.Jobs) != 1 || len(dashboard.Migrations) != 1 {
+				t.Fatalf("unexpected dashboard: %+v", dashboard)
+			}
+			job := dashboard.Jobs[0]
+			generation := dashboard.Migrations[0].Generation
+			if job.ID != queued.ID || job.State != "succeeded" || generation == nil ||
+				generation.Final || generation.JobID != job.ID || generation.Metrics.SHA256 != finalSHA {
+				t.Fatalf("expected a verified precopy generation, got job %+v, generation %+v", job, generation)
+			}
+			const imageSize = 134 * 1024 * 1024
+			if job.Metrics.BytesRead != 2*imageSize || job.Metrics.BytesWritten != imageSize ||
+				job.Metrics.BytesChanged != int64(tc.missed)*1024*1024 {
+				t.Fatalf("unexpected full-disk metrics: %+v", job.Metrics)
+			}
+
+			data, err := os.ReadFile(filepath.Join(work, job.ID, "mft-validation.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var validation struct {
+				Mode                string
+				Status              string
+				DeltaSource         string
+				ActualBlocks        int
+				CandidateBlocks     int
+				MissedBlocks        int
+				FalsePositiveBlocks int
+			}
+			if err := json.Unmarshal(data, &validation); err != nil {
+				t.Fatal(err)
+			}
+			if validation.Mode != "validation" || validation.Status != "mismatch" ||
+				validation.DeltaSource != "full_scan" || validation.ActualBlocks != tc.missed ||
+				validation.MissedBlocks != tc.missed || validation.CandidateBlocks != 0 ||
+				validation.FalsePositiveBlocks != 0 {
+				t.Fatalf("expected %d missed blocks and full-scan fallback: %s", tc.missed, data)
+			}
+			run(t, caseDir, "cmp", filepath.Join(destination, job.ID, "candidate.raw"), final)
+		})
+	}
+}
+
+func digestMFTTestImage(t *testing.T, path string) string {
+	t.Helper()
+	file, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	hash := sha256.New()
+	if _, err := io.Copy(hash, file); err != nil {
+		t.Fatal(err)
+	}
+	return hex.EncodeToString(hash.Sum(nil))
+}
