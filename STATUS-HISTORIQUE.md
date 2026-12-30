@@ -1,5 +1,7 @@
 # Historique des résultats et procédures
 
+[Relais archivés](docs/archive/HANDOFF.md) · [État détaillé du 29 décembre 2026](docs/archive/STATUS-2026-12-29.md)
+
 # Anciens points de reprise
 
 Point de reprise du 30 décembre 2026. La branche locale `main` part du commit `9ab8d82`, également observé sur `origin/main` lors de l’audit. Relire `git status --short --branch` avant tout travail.

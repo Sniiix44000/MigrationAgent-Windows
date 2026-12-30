@@ -9,6 +9,8 @@ Livrer un parcours de migration P2V et V2V de Windows Server 2025 x64 vers Proxm
 - Préserver une génération cible validée jusqu’à validation de la suivante. Après interruption, réconcilier l’état, reprendre depuis un point vérifié ou recréer le candidat selon l’état du cliché, de la base et de la cible.
 - Mesurer l’interruption réelle de la dernière transaction réussie sur la source à la première transaction réussie sur la cible. Démontrer la cible de 4 à 5 minutes pour chaque profil retenu et respecter le budget fixé par l’opérateur. Reporter la bascule lorsque le parcours vérifié dépasse ce budget.
 
+- Qualifier un P2V et un V2V avec installation et retrait de l’agent, accès et rôles du contrôleur, interruptions et reprise. Valider les bascules individuelles avant les bascules planifiées.
+
 ## Décisions de conception
 
 - Le même moteur bloc couvre les sources physiques et virtuelles, sans pilote noyau supplémentaire ni dépendance obligatoire à l’hyperviseur source. Un adaptateur CBT natif est une option à qualifier séparément.

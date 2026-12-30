@@ -4,7 +4,7 @@ Lire d’abord [SESSION-RESUME.md](../SESSION-RESUME.md), [GOALS.md](GOALS.md) e
 
 ## Économie de contexte
 
-- Lire [STATUS.md](STATUS.md) uniquement jusqu’à `## Historique technique` exclue (environ les 170 premières lignes) ; ne jamais le lire en entier par défaut. Pour [l’historique technique](STATUS.md#historique-technique), chercher le titre utile avec `grep`, puis lire seulement la section ciblée (`read` avec `offset` et `limit`).
+- Lire [STATUS.md](STATUS.md) uniquement jusqu’à `## Historique` exclue ; ne jamais le lire en entier par défaut. Pour [l’historique technique](STATUS-HISTORIQUE.md), chercher le titre utile avec `grep`, puis lire seulement la section ciblée (`read` avec `offset` et `limit`).
 - Lire [README.md](README.md) et `docs/` par recherche ciblée, seulement pour la section nécessaire.
 - Ne pas relire un fichier déjà consulté ; privilégier `grep`, `sed -n` et les extraits courts. Éviter les sorties longues et résumer les résultats.
 
