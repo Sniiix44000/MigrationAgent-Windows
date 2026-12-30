@@ -574,7 +574,19 @@ function render() {
   const toolbarMarkup = migration ? migrationCommands(migration, active) : '';
   $('migration-toolbar').hidden = !toolbarMarkup;
   if (toolbarMarkup !== latestToolbar) {
-    $('migration-toolbar').innerHTML = toolbarMarkup;
+    const toolbar = $('migration-toolbar');
+    const sameMigration = detailMigration === selected;
+    const menu = toolbar.querySelector('.command-menu');
+    const menuOpen = sameMigration && menu?.open;
+    const focus = sameMigration && toolbar.contains(document.activeElement) ? document.activeElement : null;
+    const focusedAction = focus?.dataset.action;
+    const focusedSummary = focus === menu?.querySelector('summary');
+    toolbar.innerHTML = toolbarMarkup;
+    const newMenu = toolbar.querySelector('.command-menu');
+    if (newMenu && menuOpen) newMenu.open = true;
+    const replacement = focusedSummary ? newMenu?.querySelector('summary') :
+      focusedAction ? [...toolbar.querySelectorAll('[data-action]')].find(item => item.dataset.action === focusedAction) : null;
+    if (replacement && !replacement.disabled) replacement.focus({ preventScroll: true });
     latestToolbar = toolbarMarkup;
   }
   const detailMarkup = migration ? detail(migration, operation) : '<p class="empty">Créez une migration pour définir votre source Windows et votre cible Proxmox.</p>';
