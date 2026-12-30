@@ -78,6 +78,7 @@ def validate_precopy_mft(agent, pool, baseline, current, size, hashes):
         offsets = report["candidateBlockOffsets"]
         require(report["provider"] == "ntfs-mft-offline" and report["diskBytes"] == size
                 and report["sectorSize"] == sector and isinstance(offsets, list)
+                and type(report["candidateBlockCount"]) is int
                 and len(offsets) == report["candidateBlockCount"]
                 and all(type(offset) is int and 0 <= offset < size and offset % IO_SIZE == 0
                         for offset in offsets), "invalid MFT validation report")

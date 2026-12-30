@@ -79,6 +79,38 @@ class ThinHookTests(unittest.TestCase):
             self.assertEqual(hook.manifest_digest(10, hashes),
                              hook.manifest_digest(10, hook.block_manifest(target, 10)))
 
+    def test_mft_validation_compares_candidates_with_full_manifest(self):
+        block = hook.IO_SIZE
+        self.pool.device = lambda volume: Path("/dev") / volume["name"]
+        baseline = {"volume": self.source, "blocks": ["a", "b", "c"]}
+        current_hashes = ["a", "changed", "c"]
+        for offsets, count, status, missing, extra in (
+            ([block], 1, "matched", [], []),
+            ([2 * block], 1, "mismatch", [block], [2 * block]),
+            ([block, block], 2, "unavailable", [], []),
+            ([block], True, "unavailable", [], []),
+        ):
+            with self.subTest(offsets=offsets, count=count):
+                report = json.dumps({
+                    "provider": "ntfs-mft-offline", "diskBytes": 3 * block,
+                    "sectorSize": 512, "candidateBlockCount": count,
+                    "candidateBlockOffsets": offsets,
+                })
+                with patch.object(hook, "check_geometry", return_value=3 * block), \
+                     patch.object(hook, "run", side_effect=["512", report]):
+                    result = hook.validate_precopy_mft(
+                        Path("/migrationagent"), self.pool, baseline,
+                        self.target, 3 * block, current_hashes,
+                    )
+                self.assertEqual(result["status"], status)
+                self.assertEqual(result["generationSource"], "full_scan")
+                self.assertEqual(result["actualBlocks"], 1)
+                if status == "unavailable":
+                    self.assertNotIn("candidateBlocks", result)
+                else:
+                    self.assertEqual(result["missedOffsets"], missing)
+                    self.assertEqual(result["falsePositiveOffsets"], extra)
+
     def rollback_case(self, work, *, target_state="running", target_net=False,
                       source_state="stopped", target_binding="vm-143-disk-2",
                       proof_readonly=True, production=False, corrupt_manifest=False):

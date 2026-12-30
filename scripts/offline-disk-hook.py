@@ -129,6 +129,7 @@ def validate_mft(agent, base, current, sector, scanned, size, changed_blocks):
         offsets = report["candidateBlockOffsets"]
         if (report["provider"] != "ntfs-mft-offline" or report["diskBytes"] != size
                 or report["sectorSize"] != sector or not isinstance(offsets, list)
+                or type(report["candidateBlockCount"]) is not int
                 or len(offsets) != report["candidateBlockCount"]
                 or any(type(offset) is not int or not 0 <= offset < size
                        or offset % (1024 * 1024) for offset in offsets)):

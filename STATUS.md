@@ -28,6 +28,8 @@
 
 - **Résumé de validation MFT.** Les parcours RAW et LVM-thin publient le verdict et les compteurs dans les métriques du contrôleur lorsqu’une validation MFT a été exécutée. Le résumé JSON expose `mftValidation`, dont `missedBlocks` et `generationSource=full_scan`. Les trois précopies RAW synthétiques vérifient les compteurs **3, 3 et 1** dans le job, la génération et le résumé JSON, ainsi que l’égalité octet par octet. `go test ./... -count=1`, `go vet ./...` et les 25 tests Python des adaptateurs ont réussi. Aucun essai sur le banc. CBT ETW désactivé.
 
+- **Validation hors ligne des rapports MFT RAW et LVM-thin.** Les deux hooks exigent un entier JSON pour le nombre de candidats. Le test LVM-thin compare les candidats au manifeste intégral avec périphériques simulés. Il vérifie la concordance, une omission avec faux positif, le rejet des doublons et le rejet d’un compteur booléen. La génération reste issue du scan intégral. Les 26 tests Python des hooks et les cinq cas du contrôleur RAW passent sous Linux. Aucun essai sur le banc. CBT ETW désactivé.
+
 ## Migration sur F-SSD02
 
 - **Précopie RAW avec validation MFT concordante ou indisponible.** Deux cas de régression Linux prolongent les trois cas d’omission sur la même image GPT/NTFS synthétique. Sur une paire identique, la précopie publie `matched` avec zéro bloc modifié. Lorsque la commande MFT échoue volontairement, elle publie `unavailable` et le scan intégral détecte le bloc modifié hors partition. Dans les deux cas, le contrôleur publie une génération issue de `full_scan`, le résumé JSON confirme le verdict et `cmp` confirme l’égalité avec l’image finale. Les cinq cas passent localement avec `go test ./... -count=1` et `go vet ./...`. Aucun essai sur le banc. CBT ETW désactivé.
