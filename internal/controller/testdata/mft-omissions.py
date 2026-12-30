@@ -92,16 +92,18 @@ def native_4k_pair():
 
     overwrite_nonresident(base, "nonresident-4k", partition, start)
 
-    extended_partition = Path("extended-4k.ntfs")
-    shutil.copyfile(partition, extended_partition)
-    extended_payload = Path("extended-payload.bin")
-    extended_payload.write_bytes(DATA + b"B" * MIB)
-    run("ntfscp", extended_partition, extended_payload, "/nonresident.bin")
-    extended = Path("nonresident-extension-4k.raw")
-    shutil.copyfile(base, extended)
-    with extended.open("r+b") as stream, extended_partition.open("rb") as source:
-        stream.seek(start)
-        shutil.copyfileobj(source, stream)
+    for name, payload in (("nonresident-extension-4k", DATA + b"B" * MIB),
+                          ("nonresident-truncation-4k", DATA[:2 * MIB])):
+        modified_partition = Path(f"{name}.ntfs")
+        shutil.copyfile(partition, modified_partition)
+        modified_payload = Path(f"{name}.bin")
+        modified_payload.write_bytes(payload)
+        run("ntfscp", modified_partition, modified_payload, "/nonresident.bin")
+        final = Path(f"{name}.raw")
+        shutil.copyfile(base, final)
+        with final.open("r+b") as stream, modified_partition.open("rb") as source:
+            stream.seek(start)
+            shutil.copyfileobj(source, stream)
 
     resident = Path("resident-overwrite-4k.raw")
     changed_copy(base, resident, resident_offset(partition), b"M")

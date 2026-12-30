@@ -35,6 +35,7 @@ func TestOfflinePrecopyFallsBackOnMFTDifferences(t *testing.T) {
 		{name: "native-4k-match", image: "resident-overwrite-4k", status: "matched", actual: 1, candidates: 1, sectorSize: 4096},
 		{name: "nonresident-4k", image: "nonresident-4k", status: "mismatch", actual: 3, missed: 3, sectorSize: 4096},
 		{name: "nonresident-extension-4k", image: "nonresident-extension-4k", status: "matched", actual: 4, candidates: 4, sectorSize: 4096},
+		{name: "nonresident-truncation-4k", image: "nonresident-truncation-4k", status: "matched", actual: 2, candidates: 2, sectorSize: 4096},
 	})
 }
 

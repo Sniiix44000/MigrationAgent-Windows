@@ -31,6 +31,7 @@ jq -se '
       "TestOfflinePrecopyFallsBackOnMFTDifferences/corrupt-usa-4k",
       "TestOfflinePrecopyFallsBackOnMFTDifferences/native-4k-match",
       "TestOfflinePrecopyFallsBackOnMFTDifferences/nonresident-4k",
-      "TestOfflinePrecopyFallsBackOnMFTDifferences/nonresident-extension-4k"
+      "TestOfflinePrecopyFallsBackOnMFTDifferences/nonresident-extension-4k",
+      "TestOfflinePrecopyFallsBackOnMFTDifferences/nonresident-truncation-4k"
     ] - $passed == []
 ' "$log"
