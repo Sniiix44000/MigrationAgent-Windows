@@ -58,12 +58,26 @@ def corrupt_mft_pair(base, volume_image):
     changed_copy(base, Path("corrupt-mft.raw"), PARTITION_STARTS[0] + mft_offset, b"BAD!")
 
 
+def overwrite_nonresident(base, name, image, start):
+    content = image.read_bytes()
+    offset = content.index(DATA)
+    if content.find(DATA, offset + 1) != -1:
+        raise ValueError(f"{name}: payload extent is ambiguous")
+    # Overwrite three aligned disk blocks inside the allocated stream.
+    # The stream size, allocation, and metadata bytes stay identical.
+    aligned = ((offset + MIB - 1) // MIB) * MIB
+    if aligned + 3 * MIB > offset + len(DATA):
+        raise ValueError(f"{name}: overwrite does not fit in the payload")
+    changed_copy(base, Path(f"{name}.raw"), start + aligned, b"B" * (3 * MIB))
+
+
 def native_4k_pair():
     sector = 4096
     start = PARTITION_STARTS[0]
     partition = Path("native-4k.ntfs")
     volume(partition, start, sector, sector)
     run("ntfscp", partition, "resident.txt", "/resident.txt")
+    run("ntfscp", partition, "payload.bin", "/nonresident.bin")
 
     base = Path("base-4k.raw")
     with base.open("wb") as stream:
@@ -75,6 +89,8 @@ def native_4k_pair():
     with base.open("r+b") as stream, partition.open("rb") as source:
         stream.seek(start)
         shutil.copyfileobj(source, stream)
+
+    overwrite_nonresident(base, "nonresident-4k", partition, start)
 
     resident = Path("resident-overwrite-4k.raw")
     changed_copy(base, resident, resident_offset(partition), b"M")
@@ -125,16 +141,7 @@ def main():
     corrupt_mft_pair(base, first)
 
     for name, image, start in streams:
-        content = image.read_bytes()
-        offset = content.index(DATA)
-        if content.find(DATA, offset + 1) != -1:
-            raise ValueError(f"{name}: payload extent is ambiguous")
-        # Overwrite three aligned disk blocks inside the allocated stream.
-        # The stream size, allocation, and metadata bytes stay identical.
-        aligned = ((offset + MIB - 1) // MIB) * MIB
-        if aligned + 3 * MIB > offset + len(DATA):
-            raise ValueError(f"{name}: overwrite does not fit in the payload")
-        changed_copy(base, Path(f"{name}.raw"), start + aligned, b"B" * (3 * MIB))
+        overwrite_nonresident(base, name, image, start)
     changed_copy(base, Path("partition-gap.raw"), GAP_OFFSET, GAP_DATA)
 
 
