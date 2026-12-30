@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -16,6 +17,7 @@ type mftPrecopyCase struct {
 	name, image, status                        string
 	actual, candidates, missed, falsePositives int64
 	extraCandidateMiB                          int64
+	sectorSize                                 int
 	failMFT                                    bool
 }
 
@@ -27,6 +29,7 @@ func TestOfflinePrecopyFallsBackOnMFTDifferences(t *testing.T) {
 		{name: "resident-and-gap", image: "resident-and-gap", status: "mismatch", actual: 2, candidates: 1, missed: 1},
 		{name: "false-positive", image: "resident-overwrite", status: "mismatch", actual: 1, candidates: 2, falsePositives: 1, extraCandidateMiB: 65},
 		{name: "omission-and-false-positive", image: "resident-and-gap", status: "mismatch", actual: 2, candidates: 2, missed: 1, falsePositives: 1, extraCandidateMiB: 66},
+		{name: "native-4k", image: "resident-and-gap-4k", status: "mismatch", actual: 2, candidates: 1, missed: 1, sectorSize: 4096},
 	})
 }
 
@@ -62,15 +65,14 @@ func testOfflineMFTPrecopy(t *testing.T, cases []mftPrecopyCase) {
 			t.Fatalf("%s %v: %v\n%s", name, args, err, output)
 		}
 	}
-	run(t, dir, "/usr/bin/python3", filepath.Join(repo, "internal/controller/testdata/mft-omissions.py"))
+	fixture := filepath.Join(repo, "internal/controller/testdata/mft-omissions.py")
+	run(t, dir, "/usr/bin/python3", fixture)
 	agent := filepath.Join(dir, "migrationagent")
 	run(t, repo, "go", "build", "-o", agent, "./cmd/migrationagent")
 	hookScript, err := os.ReadFile(filepath.Join(repo, "scripts/offline-disk-hook.py"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	base := filepath.Join(dir, "base.raw")
-	baseSHA := digestMFTTestImage(t, base)
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -111,12 +113,24 @@ print(json.dumps(report))
 					t.Fatal(err)
 				}
 			}
+			sector := 512
+			base := filepath.Join(dir, "base.raw")
+			if tc.sectorSize != 0 {
+				help, err := exec.CommandContext(t.Context(), "sfdisk", "--help").Output()
+				if err != nil || !bytes.Contains(help, []byte("--sector-size")) {
+					t.Skip("native 4 KiB GPT fixture requires sfdisk --sector-size")
+				}
+				run(t, dir, "/usr/bin/python3", fixture, "--native-4k")
+				sector = tc.sectorSize
+				base = filepath.Join(dir, "base-4k.raw")
+			}
+			baseSHA := digestMFTTestImage(t, base)
 			final := filepath.Join(dir, tc.image+".raw")
 			finalSHA := digestMFTTestImage(t, final)
 			config, err := json.Marshal(map[string]any{
 				"agent": caseAgent,
 				"targets": map[string]any{"local": map[string]any{
-					"source": "synthetic-ntfs", "storage": "raw", "sectorSize": 512,
+					"source": "synthetic-ntfs", "storage": "raw", "sectorSize": sector,
 					"baseImage": base, "baseSHA256": baseSHA,
 					"sourceImage": final, "sourceSHA256": finalSHA,
 					"work": work, "destination": destination, "mftValidation": true,
@@ -218,7 +232,7 @@ print(json.dumps(report))
 				validation.FalsePositiveOffsets[0] != tc.extraCandidateMiB*1024*1024) {
 				t.Fatalf("expected the unchanged block at %d MiB in validation evidence: %s", tc.extraCandidateMiB, data)
 			}
-			if tc.image == "resident-and-gap" && (len(validation.MissedOffsets) != 1 ||
+			if (tc.image == "resident-and-gap" || tc.image == "resident-and-gap-4k") && (len(validation.MissedOffsets) != 1 ||
 				validation.MissedOffsets[0] != 65*1024*1024) {
 				t.Fatalf("expected the modified block at 65 MiB in validation evidence: %s", data)
 			}

@@ -3,6 +3,7 @@
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 
 MIB = 1024**2
 VOLUME_SIZE = 64 * MIB
@@ -17,11 +18,11 @@ def run(*args, **kwargs):
     subprocess.run(args, check=True, **kwargs)
 
 
-def volume(name, start, cluster_size):
+def volume(name, start, cluster_size, sector=512):
     with name.open("wb") as stream:
         stream.truncate(VOLUME_SIZE)
-    run("mkntfs", "-F", "-Q", "-T", "-s", "512", "-c", str(cluster_size),
-        "-p", str(start // 512), name)
+    run("mkntfs", "-F", "-Q", "-T", "-s", str(sector), "-c", str(cluster_size),
+        "-p", str(start // sector), name)
 
 
 def changed_copy(base, name, offset, data):
@@ -31,14 +32,18 @@ def changed_copy(base, name, offset, data):
         stream.write(data)
 
 
-def resident_pair(base, volume_image):
+def resident_offset(volume_image):
     content = volume_image.read_bytes()
     offset = content.index(RESIDENT_DATA)
     if content.find(RESIDENT_DATA, offset + 1) != -1:
         raise ValueError("resident payload is ambiguous")
+    return PARTITION_STARTS[0] + offset
+
+
+def resident_pair(base, volume_image):
     # Change one byte in the resident stream without reallocating its record.
     resident = Path("resident-overwrite.raw")
-    changed_copy(base, resident, PARTITION_STARTS[0] + offset, b"M")
+    changed_copy(base, resident, resident_offset(volume_image), b"M")
     changed_copy(resident, Path("resident-and-gap.raw"), GAP_OFFSET, GAP_DATA)
 
 
@@ -51,6 +56,31 @@ def corrupt_mft_pair(base, volume_image):
         if stream.read(4) != b"FILE":
             raise ValueError("expected an MFT file record")
     changed_copy(base, Path("corrupt-mft.raw"), PARTITION_STARTS[0] + mft_offset, b"BAD!")
+
+
+def native_4k_pair():
+    sector = 4096
+    start = PARTITION_STARTS[0]
+    partition = Path("native-4k.ntfs")
+    volume(partition, start, sector, sector)
+    run("ntfscp", partition, "resident.txt", "/resident.txt")
+
+    base = Path("base-4k.raw")
+    with base.open("wb") as stream:
+        stream.truncate(134 * MIB)
+    table = ("label: gpt\nunit: sectors\n\n"
+             f"start={start // sector}, size={VOLUME_SIZE // sector}, "
+             "type=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7\n")
+    run("sfdisk", "--sector-size", str(sector), base, input=table, text=True)
+    with base.open("r+b") as stream, partition.open("rb") as source:
+        stream.seek(start)
+        shutil.copyfileobj(source, stream)
+
+    final = Path("resident-and-gap-4k.raw")
+    changed_copy(base, final, resident_offset(partition), b"M")
+    with final.open("r+b") as stream:
+        stream.seek(GAP_OFFSET)
+        stream.write(GAP_DATA)
 
 
 def main():
@@ -98,4 +128,7 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:] == ["--native-4k"]:
+        native_4k_pair()
+    else:
+        main()

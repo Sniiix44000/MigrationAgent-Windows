@@ -412,9 +412,11 @@ func parseRecord(data []byte, expected uint64, bytesPerSector uint32, clusterCou
 	}
 	usaOffset := int(binary.LittleEndian.Uint16(data[4:6]))
 	usaCount := int(binary.LittleEndian.Uint16(data[6:8]))
-	expectedUSA := int(recordSize/int64(bytesPerSector)) + 1
+	// NTFS 3 update sequences use a 512-byte stride even on larger logical sectors.
+	const updateSequenceStride = 512
+	expectedUSA := int(recordSize/updateSequenceStride) + 1
 	firstAttr := int(binary.LittleEndian.Uint16(data[20:22]))
-	if usaCount != expectedUSA || usaOffset < recordHeaderSize || usaOffset+usaCount*2 > len(data) ||
+	if usaCount != expectedUSA || usaOffset < recordHeaderSize || usaOffset+usaCount*2 > updateSequenceStride-2 ||
 		usaOffset+usaCount*2 > firstAttr || firstAttr < recordHeaderSize || firstAttr >= len(data) ||
 		firstAttr%8 != 0 {
 		return nil, errors.New("invalid update sequence header")
@@ -427,7 +429,7 @@ func parseRecord(data []byte, expected uint64, bytesPerSector uint32, clusterCou
 	fixed := bytes.Clone(data)
 	usn := fixed[usaOffset : usaOffset+2]
 	for i := 0; i < usaCount-1; i++ {
-		position := (i+1)*int(bytesPerSector) - 2
+		position := (i+1)*updateSequenceStride - 2
 		if !bytes.Equal(fixed[position:position+2], usn) {
 			return nil, errors.New("update sequence array mismatch")
 		}
