@@ -18,6 +18,7 @@ type mftPrecopyCase struct {
 	actual, candidates, missed, falsePositives int64
 	extraCandidateMiB                          int64
 	sectorSize                                 int
+	parseError                                 string
 	failMFT                                    bool
 }
 
@@ -30,6 +31,7 @@ func TestOfflinePrecopyFallsBackOnMFTDifferences(t *testing.T) {
 		{name: "false-positive", image: "resident-overwrite", status: "mismatch", actual: 1, candidates: 2, falsePositives: 1, extraCandidateMiB: 65},
 		{name: "omission-and-false-positive", image: "resident-and-gap", status: "mismatch", actual: 2, candidates: 2, missed: 1, falsePositives: 1, extraCandidateMiB: 66},
 		{name: "native-4k", image: "resident-and-gap-4k", status: "mismatch", actual: 2, candidates: 1, missed: 1, sectorSize: 4096},
+		{name: "corrupt-usa-4k", image: "corrupt-usa-4k", status: "unavailable", actual: 1, sectorSize: 4096, parseError: "update sequence array mismatch"},
 	})
 }
 
@@ -74,6 +76,7 @@ func testOfflineMFTPrecopy(t *testing.T, cases []mftPrecopyCase) {
 		t.Fatal(err)
 	}
 
+	native4KGenerated := false
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			caseDir := t.TempDir()
@@ -116,17 +119,28 @@ print(json.dumps(report))
 			sector := 512
 			base := filepath.Join(dir, "base.raw")
 			if tc.sectorSize != 0 {
-				help, err := exec.CommandContext(t.Context(), "sfdisk", "--help").Output()
-				if err != nil || !bytes.Contains(help, []byte("--sector-size")) {
-					t.Skip("native 4 KiB GPT fixture requires sfdisk --sector-size")
+				if !native4KGenerated {
+					help, err := exec.CommandContext(t.Context(), "sfdisk", "--help").Output()
+					if err != nil || !bytes.Contains(help, []byte("--sector-size")) {
+						t.Skip("native 4 KiB GPT fixture requires sfdisk --sector-size")
+					}
+					run(t, dir, "/usr/bin/python3", fixture, "--native-4k")
+					native4KGenerated = true
 				}
-				run(t, dir, "/usr/bin/python3", fixture, "--native-4k")
 				sector = tc.sectorSize
 				base = filepath.Join(dir, "base-4k.raw")
 			}
 			baseSHA := digestMFTTestImage(t, base)
 			final := filepath.Join(dir, tc.image+".raw")
 			finalSHA := digestMFTTestImage(t, final)
+			if tc.parseError != "" {
+				cmd := exec.CommandContext(t.Context(), agent, "mft-diff-offline", "-candidates-only",
+					"-sector-size", strconv.Itoa(sector), "-base", base, "-current", final)
+				output, err := cmd.CombinedOutput()
+				if err == nil || !bytes.Contains(output, []byte(tc.parseError)) {
+					t.Fatalf("expected MFT rejection containing %q, got %v: %s", tc.parseError, err, output)
+				}
+			}
 			config, err := json.Marshal(map[string]any{
 				"agent": caseAgent,
 				"targets": map[string]any{"local": map[string]any{

@@ -83,6 +83,19 @@ def native_4k_pair():
         stream.write(GAP_DATA)
 
 
+    # Corrupt the first 512-byte trailer inside an otherwise intact 4 KiB record.
+    with partition.open("rb") as stream:
+        boot = stream.read(512)
+        mft_offset = int.from_bytes(boot[48:56], "little") * sector * boot[13]
+        stream.seek(mft_offset)
+        record = stream.read(sector)
+    usa_offset = int.from_bytes(record[4:6], "little")
+    if record[:4] != b"FILE" or record[510:512] != record[usa_offset:usa_offset + 2]:
+        raise ValueError("expected an intact update sequence in the first MFT record")
+    changed_copy(base, Path("corrupt-usa-4k.raw"), start + mft_offset + 510,
+                 bytes((record[510] ^ 1, record[511])))
+
+
 def main():
     first, second = Path("first.ntfs"), Path("second.ntfs")
     volume(first, PARTITION_STARTS[0], 4096)
