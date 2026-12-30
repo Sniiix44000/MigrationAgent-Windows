@@ -817,11 +817,17 @@ function detail(m, operation) {
   const generationAge = generation ? '<div class="metric"><span>Âge de la génération vérifiée</span><strong><time data-start="' +
     html(generation.at) + '"></time></strong></div>' : '';
   const nextCopy = m.nextCopyAt && !m.productionOnTarget ? '<p class="info-note">Prochaine précopie le ' + html(date(m.nextCopyAt)) + '</p>' : '';
+  const isolationNotice = m.sourceFenced && !m.productionOnTarget ?
+    '<p class="isolation-notice" role="status"><strong>Source isolée</strong> ' +
+    'La mise en service sur la cible reste à confirmer. ' +
+    (m.activeJob ? 'Consultez l’opération en cours pour poursuivre la migration.' :
+      allowed('cutover') ? 'Vérifiez le journal avant de demander le retour à la source.' :
+        'Un opérateur habilité à la bascule doit vérifier la migration.') + '</p>' : '';
   return '<div class="detail-head"><h2>' + html(m.name) + '</h2><dl class="route">' +
     '<div><dt>Source Windows</dt><dd>' + html(m.source) +
     (m.sourcePlatform ? '<small>' + html(sourceLabels[m.sourcePlatform]) + '</small>' : '') + '</dd></div>' +
     '<div><dt>Cible Proxmox</dt><dd>' + html(m.target) + '<small>' + html(m.storage) + '</small></dd></div></dl></div>' +
-    operationMarkup +
+    isolationNotice + operationMarkup +
     '<details class="migration-information" data-panel="information"' + (!operation && inventory ? ' open' : '') + '><summary>Informations de la migration</summary>' +
     '<p class="info-note"><a href="' + reportURL(m.id) + '">Télécharger le dossier de diagnostic JSON</a></p>' +
     '<div class="metrics">' + metric('Budget de coupure', duration(m.budgetSeconds)) +
