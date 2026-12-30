@@ -270,6 +270,7 @@ def execute(config, operation):
             if (report["finalSha256"] != final_sha or report["currentBytesRead"] != size
                     or report["baseBytesRead"] != size):
                 raise ValueError("scan did not verify both complete disk images")
+            metrics = {"bytesRead": 2 * size, "bytesChanged": report["changedBytes"]}
             if mft_validation:
                 verify_delta(scanned, size, base_sha, final_sha)
                 validation = validate_mft(agent, base, current, sector, scanned, size,
@@ -281,9 +282,14 @@ def execute(config, operation):
                     stream.flush()
                     os.fsync(stream.fileno())
                 os.replace(evidence, work_job / evidence.name)
+                metrics["mftValidation"] = {
+                    "status": validation["status"], "generationSource": validation["deltaSource"],
+                    **{key: validation[key] for key in ("actualBlocks", "candidateBlocks",
+                       "missedBlocks", "falsePositiveBlocks") if key in validation},
+                }
             os.replace(scanned, captured)
             sync_directory(work_job)
-        return {"bytesRead": 2 * size, "bytesChanged": report["changedBytes"]}
+        return metrics
     if phase == "transfer":
         verify_delta(captured, size, base_sha, final_sha)
         return {"bytesSent": transfer(captured, received)}

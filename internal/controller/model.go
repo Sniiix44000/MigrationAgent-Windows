@@ -86,16 +86,26 @@ type GroupSchedule struct {
 	JobIDs       []string  `json:"jobIds,omitempty"`
 }
 
+type MFTValidationSummary struct {
+	Status              string `json:"status"`
+	GenerationSource    string `json:"generationSource"`
+	ActualBlocks        int64  `json:"actualBlocks"`
+	CandidateBlocks     int64  `json:"candidateBlocks"`
+	MissedBlocks        int64  `json:"missedBlocks"`
+	FalsePositiveBlocks int64  `json:"falsePositiveBlocks"`
+}
+
 type Metrics struct {
-	BytesRead               int64             `json:"bytesRead,omitempty"`
-	BytesChanged            int64             `json:"bytesChanged,omitempty"`
-	BytesSent               int64             `json:"bytesSent,omitempty"`
-	BytesWritten            int64             `json:"bytesWritten,omitempty"`
-	PartitionTailBytes      int64             `json:"partitionTailBytes,omitempty"`
-	SHA256                  string            `json:"sha256,omitempty"`
-	DiskManifestSHA256      string            `json:"diskManifestSha256,omitempty"`
-	EstimatedDowntimeMillis int64             `json:"estimatedDowntimeMillis,omitempty"`
-	Inventory               *InventorySummary `json:"inventory,omitempty"`
+	BytesRead               int64                 `json:"bytesRead,omitempty"`
+	BytesChanged            int64                 `json:"bytesChanged,omitempty"`
+	BytesSent               int64                 `json:"bytesSent,omitempty"`
+	BytesWritten            int64                 `json:"bytesWritten,omitempty"`
+	PartitionTailBytes      int64                 `json:"partitionTailBytes,omitempty"`
+	SHA256                  string                `json:"sha256,omitempty"`
+	DiskManifestSHA256      string                `json:"diskManifestSha256,omitempty"`
+	EstimatedDowntimeMillis int64                 `json:"estimatedDowntimeMillis,omitempty"`
+	MFTValidation           *MFTValidationSummary `json:"mftValidation,omitempty"`
+	Inventory               *InventorySummary     `json:"inventory,omitempty"`
 }
 
 type Job struct {

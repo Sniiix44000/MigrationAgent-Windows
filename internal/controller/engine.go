@@ -413,6 +413,28 @@ func checkMetrics(phase string, m Metrics) error {
 		m.PartitionTailBytes < 0 || m.EstimatedDowntimeMillis < 0 {
 		return problem{"métriques invalides"}
 	}
+	if report := m.MFTValidation; report != nil {
+		if (phase != "capture" && phase != "verify") || report.GenerationSource != "full_scan" ||
+			report.ActualBlocks < 0 || report.CandidateBlocks < 0 || report.MissedBlocks < 0 ||
+			report.FalsePositiveBlocks < 0 || report.MissedBlocks > report.ActualBlocks ||
+			report.FalsePositiveBlocks > report.CandidateBlocks {
+			return problem{"résumé de validation MFT invalide ou inattendu"}
+		}
+		switch report.Status {
+		case "matched", "mismatch":
+			hasDifferences := report.MissedBlocks != 0 || report.FalsePositiveBlocks != 0
+			if (report.Status == "mismatch") != hasDifferences ||
+				report.ActualBlocks-report.MissedBlocks != report.CandidateBlocks-report.FalsePositiveBlocks {
+				return problem{"résumé de validation MFT incohérent"}
+			}
+		case "unavailable":
+			if report.CandidateBlocks != 0 || report.MissedBlocks != 0 || report.FalsePositiveBlocks != 0 {
+				return problem{"résumé de validation MFT incohérent"}
+			}
+		default:
+			return problem{"résultat de validation MFT inconnu"}
+		}
+	}
 	if phase == "check_cutover" && m.EstimatedDowntimeMillis == 0 {
 		return problem{"estimation requise"}
 	}
@@ -461,6 +483,10 @@ func mergeMetrics(dst *Metrics, m Metrics) {
 	}
 	if m.Inventory != nil {
 		dst.Inventory = m.Inventory
+	}
+	if m.MFTValidation != nil {
+		report := *m.MFTValidation
+		dst.MFTValidation = &report
 	}
 }
 

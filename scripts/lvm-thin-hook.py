@@ -355,6 +355,7 @@ def execute(config, operation):
             hashes = block_manifest(device, size)
             checksum = manifest_digest(size, hashes)
             verified = {**data, "manifest": checksum, "size": size, "blocks": hashes}
+            metrics = {"diskManifestSha256": checksum, "bytesRead": size}
             previous = migration.get("generation")
             if mft_validation and previous is not None:
                 baseline = json.loads((directory / (identifier(previous["jobId"]) + ".json")).read_text())
@@ -367,8 +368,10 @@ def execute(config, operation):
                         "MFT validation baseline differs from the verified generation")
                 verified["mftValidation"] = validate_precopy_mft(
                     Path(config["agent"]), pool, baseline, data["volume"], size, hashes)
+                metrics["mftValidation"] = {key: value for key, value in verified["mftValidation"].items()
+                                            if key not in ("mode", "missedOffsets", "falsePositiveOffsets")}
             publish(record, verified)
-            return {"diskManifestSha256": checksum, "bytesRead": size}
+            return metrics
 
         generation = migration["generation"]
         baseline = json.loads((directory / (identifier(generation["jobId"]) + ".json")).read_text())
@@ -505,6 +508,7 @@ def migration_status(dashboard, job_id):
         "downtimeMs": elapsed_ms(source, target), "verification": verified,
         "diskManifestSha256": metrics.get("diskManifestSha256"),
         "etwCbtEnabled": migration.get("etwCbtEnabled"),
+        **({"mftValidation": metrics["mftValidation"]} if metrics.get("mftValidation") is not None else {}),
         "failure": {
             "phase": failure.get("step"),
             "code": failure.get("code") or job.get("failureCode"),

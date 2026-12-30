@@ -110,6 +110,39 @@ func TestOfflinePrecopyFallsBackOnMFTOmissions(t *testing.T) {
 				t.Fatalf("unexpected full-disk metrics: %+v", job.Metrics)
 			}
 
+			expectedReport := MFTValidationSummary{
+				Status: "mismatch", GenerationSource: "full_scan",
+				ActualBlocks: int64(tc.missed), MissedBlocks: int64(tc.missed),
+			}
+			for _, report := range []*MFTValidationSummary{job.Metrics.MFTValidation, generation.Metrics.MFTValidation} {
+				if report == nil || *report != expectedReport {
+					t.Fatalf("expected MFT summary %+v in job and generation, got %+v", expectedReport, report)
+				}
+			}
+			export, err := json.Marshal(dashboard)
+			if err != nil {
+				t.Fatal(err)
+			}
+			exportPath := filepath.Join(caseDir, "dashboard.json")
+			if err := os.WriteFile(exportPath, export, 0600); err != nil {
+				t.Fatal(err)
+			}
+			command := exec.CommandContext(t.Context(), "/usr/bin/python3",
+				filepath.Join(repo, "scripts/lvm-thin-hook.py"), "migration-status", exportPath, job.ID)
+			output, err := command.CombinedOutput()
+			if err != nil {
+				t.Fatalf("migration status: %v\n%s", err, output)
+			}
+			var status struct {
+				MFTValidation *MFTValidationSummary `json:"mftValidation"`
+			}
+			if err := json.Unmarshal(output, &status); err != nil {
+				t.Fatal(err)
+			}
+			if status.MFTValidation == nil || *status.MFTValidation != expectedReport {
+				t.Fatalf("unexpected MFT summary: %s", output)
+			}
+
 			data, err := os.ReadFile(filepath.Join(work, job.ID, "mft-validation.json"))
 			if err != nil {
 				t.Fatal(err)
