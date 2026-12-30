@@ -1,4 +1,4 @@
-"""Generate offline GPT/NTFS pairs with changes invisible to the MFT filter."""
+"""Generate offline GPT/NTFS pairs with visible and invisible changes for the MFT filter."""
 
 from pathlib import Path
 import shutil
@@ -8,6 +8,7 @@ MIB = 1024**2
 VOLUME_SIZE = 64 * MIB
 PARTITION_STARTS = (1 * MIB, 66 * MIB)
 DATA = b"A" * (4 * MIB)
+RESIDENT_DATA = b"migration-mft-resident-before"
 
 
 def run(*args, **kwargs):
@@ -28,11 +29,20 @@ def changed_copy(base, name, offset, data):
         stream.write(data)
 
 
+def resident_pair(base, volume_image):
+    content = volume_image.read_bytes()
+    offset = content.index(RESIDENT_DATA)
+    if content.find(RESIDENT_DATA, offset + 1) != -1:
+        raise ValueError("resident payload is ambiguous")
+    # Change one byte in the resident stream without reallocating its record.
+    changed_copy(base, Path("resident-overwrite.raw"), PARTITION_STARTS[0] + offset, b"M")
+
+
 def main():
     first, second = Path("first.ntfs"), Path("second.ntfs")
     volume(first, PARTITION_STARTS[0], 4096)
     volume(second, PARTITION_STARTS[1], 65536)
-    Path("resident.txt").write_bytes(b"resident")
+    Path("resident.txt").write_bytes(RESIDENT_DATA)
     Path("payload.bin").write_bytes(DATA)
     run("ntfscp", first, "resident.txt", "/resident.txt")
     run("ntfscp", "-N", "audit", first, "payload.bin", "/resident.txt")
@@ -54,6 +64,8 @@ def main():
             stream.seek(start)
             with image.open("rb") as partition:
                 shutil.copyfileobj(partition, stream)
+
+    resident_pair(base, first)
 
     for name, image, start in streams:
         content = image.read_bytes()

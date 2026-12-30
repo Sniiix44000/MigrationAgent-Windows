@@ -12,9 +12,9 @@ import (
 )
 
 type mftPrecopyCase struct {
-	name, image, status string
-	actual, missed      int64
-	failMFT             bool
+	name, image, status        string
+	actual, candidates, missed int64
+	failMFT                    bool
 }
 
 func TestOfflinePrecopyFallsBackOnMFTOmissions(t *testing.T) {
@@ -28,6 +28,7 @@ func TestOfflinePrecopyFallsBackOnMFTOmissions(t *testing.T) {
 func TestOfflinePrecopyKeepsFullScanOnMFTMatchOrFailure(t *testing.T) {
 	testOfflineMFTPrecopy(t, []mftPrecopyCase{
 		{name: "identical-images", image: "base", status: "matched"},
+		{name: "resident-overwrite", image: "resident-overwrite", status: "matched", actual: 1, candidates: 1},
 		{name: "candidate-command-failed", image: "partition-gap", status: "unavailable", actual: 1, failMFT: true},
 	})
 }
@@ -140,7 +141,7 @@ func testOfflineMFTPrecopy(t *testing.T, cases []mftPrecopyCase) {
 
 			expectedReport := MFTValidationSummary{
 				Status: tc.status, GenerationSource: "full_scan",
-				ActualBlocks: tc.actual, MissedBlocks: tc.missed,
+				ActualBlocks: tc.actual, CandidateBlocks: tc.candidates, MissedBlocks: tc.missed,
 			}
 			for _, report := range []*MFTValidationSummary{job.Metrics.MFTValidation, generation.Metrics.MFTValidation} {
 				if report == nil || *report != expectedReport {
@@ -180,7 +181,7 @@ func testOfflineMFTPrecopy(t *testing.T, cases []mftPrecopyCase) {
 				Status              string
 				DeltaSource         string
 				ActualBlocks        int64
-				CandidateBlocks     int
+				CandidateBlocks     int64
 				MissedBlocks        int64
 				FalsePositiveBlocks int
 			}
@@ -189,7 +190,7 @@ func testOfflineMFTPrecopy(t *testing.T, cases []mftPrecopyCase) {
 			}
 			if validation.Mode != "validation" || validation.Status != tc.status ||
 				validation.DeltaSource != "full_scan" || validation.ActualBlocks != tc.actual ||
-				validation.MissedBlocks != tc.missed || validation.CandidateBlocks != 0 ||
+				validation.MissedBlocks != tc.missed || validation.CandidateBlocks != tc.candidates ||
 				validation.FalsePositiveBlocks != 0 {
 				t.Fatalf("expected MFT summary %+v in validation evidence, got %s", expectedReport, data)
 			}
