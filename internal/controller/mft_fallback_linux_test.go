@@ -12,17 +12,18 @@ import (
 )
 
 type mftPrecopyCase struct {
-	name, image, status        string
-	actual, candidates, missed int64
-	failMFT                    bool
+	name, image, status                        string
+	actual, candidates, missed, falsePositives int64
+	failMFT                                    bool
 }
 
-func TestOfflinePrecopyFallsBackOnMFTOmissions(t *testing.T) {
+func TestOfflinePrecopyFallsBackOnMFTDifferences(t *testing.T) {
 	testOfflineMFTPrecopy(t, []mftPrecopyCase{
 		{name: "named-stream", image: "named-stream", status: "mismatch", actual: 3, missed: 3},
 		{name: "nonresident-64k", image: "nonresident-64k", status: "mismatch", actual: 3, missed: 3},
 		{name: "partition-gap", image: "partition-gap", status: "mismatch", actual: 1, missed: 1},
 		{name: "resident-and-gap", image: "resident-and-gap", status: "mismatch", actual: 2, candidates: 1, missed: 1},
+		{name: "false-positive", image: "resident-overwrite", status: "mismatch", actual: 1, candidates: 2, falsePositives: 1},
 	})
 }
 
@@ -83,11 +84,23 @@ func testOfflineMFTPrecopy(t *testing.T, cases []mftPrecopyCase) {
 				t.Fatal(err)
 			}
 			caseAgent := agent
-			if tc.failMFT {
+			if tc.failMFT || tc.falsePositives != 0 {
 				caseAgent = filepath.Join(caseDir, "migrationagent")
-				wrapper := "#!/bin/sh\n" +
-					"if [ \"$1\" = mft-diff-offline ]; then exit 1; fi\n" +
-					"exec \"$0.real\" \"$@\"\n"
+				mftCommand := "exit 1"
+				if tc.falsePositives != 0 {
+					// Append an unchanged block in the partition gap to the real report.
+					mftCommand = `"$0.real" "$@" > "$0.json" || exit $?
+exec /usr/bin/python3 -c '
+import json, sys
+with open(sys.argv[1]) as stream:
+    report = json.load(stream)
+report["candidateBlockOffsets"].append(65 * 1024 * 1024)
+report["candidateBlockCount"] += 1
+print(json.dumps(report))
+' "$0.json"`
+				}
+				wrapper := "#!/bin/sh\nif [ \"$1\" = mft-diff-offline ]; then\n" +
+					mftCommand + "\nfi\nexec \"$0.real\" \"$@\"\n"
 				if err := os.Symlink(agent, caseAgent+".real"); err != nil {
 					t.Fatal(err)
 				}
@@ -143,7 +156,7 @@ func testOfflineMFTPrecopy(t *testing.T, cases []mftPrecopyCase) {
 
 			expectedReport := MFTValidationSummary{
 				Status: tc.status, GenerationSource: "full_scan",
-				ActualBlocks: tc.actual, CandidateBlocks: tc.candidates, MissedBlocks: tc.missed,
+				ActualBlocks: tc.actual, CandidateBlocks: tc.candidates, MissedBlocks: tc.missed, FalsePositiveBlocks: tc.falsePositives,
 			}
 			for _, report := range []*MFTValidationSummary{job.Metrics.MFTValidation, generation.Metrics.MFTValidation} {
 				if report == nil || *report != expectedReport {
@@ -179,13 +192,14 @@ func testOfflineMFTPrecopy(t *testing.T, cases []mftPrecopyCase) {
 				t.Fatal(err)
 			}
 			var validation struct {
-				Mode                string
-				Status              string
-				DeltaSource         string
-				ActualBlocks        int64
-				CandidateBlocks     int64
-				MissedBlocks        int64
-				FalsePositiveBlocks int
+				Mode                 string
+				Status               string
+				DeltaSource          string
+				ActualBlocks         int64
+				CandidateBlocks      int64
+				MissedBlocks         int64
+				FalsePositiveBlocks  int64
+				FalsePositiveOffsets []int64
 			}
 			if err := json.Unmarshal(data, &validation); err != nil {
 				t.Fatal(err)
@@ -193,8 +207,12 @@ func testOfflineMFTPrecopy(t *testing.T, cases []mftPrecopyCase) {
 			if validation.Mode != "validation" || validation.Status != tc.status ||
 				validation.DeltaSource != "full_scan" || validation.ActualBlocks != tc.actual ||
 				validation.MissedBlocks != tc.missed || validation.CandidateBlocks != tc.candidates ||
-				validation.FalsePositiveBlocks != 0 {
+				validation.FalsePositiveBlocks != tc.falsePositives {
 				t.Fatalf("expected MFT summary %+v in validation evidence, got %s", expectedReport, data)
+			}
+			if tc.falsePositives != 0 && (len(validation.FalsePositiveOffsets) != 1 ||
+				validation.FalsePositiveOffsets[0] != 65*1024*1024) {
+				t.Fatalf("expected the unchanged block at 65 MiB in validation evidence: %s", data)
 			}
 			run(t, caseDir, "cmp", filepath.Join(destination, job.ID, "candidate.raw"), final)
 		})

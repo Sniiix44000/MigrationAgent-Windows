@@ -16,14 +16,15 @@ for tool in go jq mkntfs ntfscp sfdisk cmp; do
 done
 test -x /usr/bin/python3
 go test -json -count=1 -short=false ./internal/controller \
-  -run '^TestOfflinePrecopyFallsBackOnMFTOmissions$' | tee "$log"
+  -run '^TestOfflinePrecopyFallsBackOnMFTDifferences$' | tee "$log"
 jq -se '
   [ .[] | select(.Action == "pass" and .Test != null) | .Test ] as $passed
   | [
-      "TestOfflinePrecopyFallsBackOnMFTOmissions",
-      "TestOfflinePrecopyFallsBackOnMFTOmissions/named-stream",
-      "TestOfflinePrecopyFallsBackOnMFTOmissions/nonresident-64k",
-      "TestOfflinePrecopyFallsBackOnMFTOmissions/partition-gap",
-      "TestOfflinePrecopyFallsBackOnMFTOmissions/resident-and-gap"
+      "TestOfflinePrecopyFallsBackOnMFTDifferences",
+      "TestOfflinePrecopyFallsBackOnMFTDifferences/named-stream",
+      "TestOfflinePrecopyFallsBackOnMFTDifferences/nonresident-64k",
+      "TestOfflinePrecopyFallsBackOnMFTDifferences/partition-gap",
+      "TestOfflinePrecopyFallsBackOnMFTDifferences/resident-and-gap",
+      "TestOfflinePrecopyFallsBackOnMFTDifferences/false-positive"
     ] - $passed == []
 ' "$log"
