@@ -32,6 +32,7 @@ func TestOfflinePrecopyFallsBackOnMFTDifferences(t *testing.T) {
 		{name: "omission-and-false-positive", image: "resident-and-gap", status: "mismatch", actual: 2, candidates: 2, missed: 1, falsePositives: 1, extraCandidateMiB: 66},
 		{name: "native-4k", image: "resident-and-gap-4k", status: "mismatch", actual: 2, candidates: 1, missed: 1, sectorSize: 4096},
 		{name: "corrupt-usa-4k", image: "corrupt-usa-4k", status: "unavailable", actual: 1, sectorSize: 4096, parseError: "update sequence array mismatch"},
+		{name: "native-4k-match", image: "resident-overwrite-4k", status: "matched", actual: 1, candidates: 1, sectorSize: 4096},
 	})
 }
 

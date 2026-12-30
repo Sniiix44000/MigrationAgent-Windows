@@ -76,11 +76,9 @@ def native_4k_pair():
         stream.seek(start)
         shutil.copyfileobj(source, stream)
 
-    final = Path("resident-and-gap-4k.raw")
-    changed_copy(base, final, resident_offset(partition), b"M")
-    with final.open("r+b") as stream:
-        stream.seek(GAP_OFFSET)
-        stream.write(GAP_DATA)
+    resident = Path("resident-overwrite-4k.raw")
+    changed_copy(base, resident, resident_offset(partition), b"M")
+    changed_copy(resident, Path("resident-and-gap-4k.raw"), GAP_OFFSET, GAP_DATA)
 
 
     # Corrupt the first 512-byte trailer inside an otherwise intact 4 KiB record.
