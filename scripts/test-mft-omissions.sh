@@ -25,6 +25,7 @@ jq -se '
       "TestOfflinePrecopyFallsBackOnMFTDifferences/nonresident-64k",
       "TestOfflinePrecopyFallsBackOnMFTDifferences/partition-gap",
       "TestOfflinePrecopyFallsBackOnMFTDifferences/resident-and-gap",
-      "TestOfflinePrecopyFallsBackOnMFTDifferences/false-positive"
+      "TestOfflinePrecopyFallsBackOnMFTDifferences/false-positive",
+      "TestOfflinePrecopyFallsBackOnMFTDifferences/omission-and-false-positive"
     ] - $passed == []
 ' "$log"

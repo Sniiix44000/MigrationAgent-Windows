@@ -8,12 +8,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"testing"
 )
 
 type mftPrecopyCase struct {
 	name, image, status                        string
 	actual, candidates, missed, falsePositives int64
+	extraCandidateMiB                          int64
 	failMFT                                    bool
 }
 
@@ -23,7 +25,8 @@ func TestOfflinePrecopyFallsBackOnMFTDifferences(t *testing.T) {
 		{name: "nonresident-64k", image: "nonresident-64k", status: "mismatch", actual: 3, missed: 3},
 		{name: "partition-gap", image: "partition-gap", status: "mismatch", actual: 1, missed: 1},
 		{name: "resident-and-gap", image: "resident-and-gap", status: "mismatch", actual: 2, candidates: 1, missed: 1},
-		{name: "false-positive", image: "resident-overwrite", status: "mismatch", actual: 1, candidates: 2, falsePositives: 1},
+		{name: "false-positive", image: "resident-overwrite", status: "mismatch", actual: 1, candidates: 2, falsePositives: 1, extraCandidateMiB: 65},
+		{name: "omission-and-false-positive", image: "resident-and-gap", status: "mismatch", actual: 2, candidates: 2, missed: 1, falsePositives: 1, extraCandidateMiB: 66},
 	})
 }
 
@@ -88,16 +91,16 @@ func testOfflineMFTPrecopy(t *testing.T, cases []mftPrecopyCase) {
 				caseAgent = filepath.Join(caseDir, "migrationagent")
 				mftCommand := "exit 1"
 				if tc.falsePositives != 0 {
-					// Append an unchanged block in the partition gap to the real report.
+					// Append an unchanged block to the real MFT report.
 					mftCommand = `"$0.real" "$@" > "$0.json" || exit $?
 exec /usr/bin/python3 -c '
 import json, sys
 with open(sys.argv[1]) as stream:
     report = json.load(stream)
-report["candidateBlockOffsets"].append(65 * 1024 * 1024)
+report["candidateBlockOffsets"].append(int(sys.argv[2]) * 1024 * 1024)
 report["candidateBlockCount"] += 1
 print(json.dumps(report))
-' "$0.json"`
+' "$0.json" ` + strconv.FormatInt(tc.extraCandidateMiB, 10)
 				}
 				wrapper := "#!/bin/sh\nif [ \"$1\" = mft-diff-offline ]; then\n" +
 					mftCommand + "\nfi\nexec \"$0.real\" \"$@\"\n"
@@ -200,6 +203,7 @@ print(json.dumps(report))
 				MissedBlocks         int64
 				FalsePositiveBlocks  int64
 				FalsePositiveOffsets []int64
+				MissedOffsets        []int64
 			}
 			if err := json.Unmarshal(data, &validation); err != nil {
 				t.Fatal(err)
@@ -211,8 +215,12 @@ print(json.dumps(report))
 				t.Fatalf("expected MFT summary %+v in validation evidence, got %s", expectedReport, data)
 			}
 			if tc.falsePositives != 0 && (len(validation.FalsePositiveOffsets) != 1 ||
-				validation.FalsePositiveOffsets[0] != 65*1024*1024) {
-				t.Fatalf("expected the unchanged block at 65 MiB in validation evidence: %s", data)
+				validation.FalsePositiveOffsets[0] != tc.extraCandidateMiB*1024*1024) {
+				t.Fatalf("expected the unchanged block at %d MiB in validation evidence: %s", tc.extraCandidateMiB, data)
+			}
+			if tc.image == "resident-and-gap" && (len(validation.MissedOffsets) != 1 ||
+				validation.MissedOffsets[0] != 65*1024*1024) {
+				t.Fatalf("expected the modified block at 65 MiB in validation evidence: %s", data)
 			}
 			run(t, caseDir, "cmp", filepath.Join(destination, job.ID, "candidate.raw"), final)
 		})
