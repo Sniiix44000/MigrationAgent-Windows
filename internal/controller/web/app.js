@@ -20,6 +20,7 @@ let latestDetail = '';
 let latestList = '';
 let latestToolbar = '';
 let latestHistory = '';
+let latestGroups = '';
 let latestJournalMigrations = '';
 let detailMigration = '';
 const journalPageSize = 30;
@@ -120,12 +121,21 @@ async function refreshDashboard(force) {
     delete dashboard.serverTime;
     const snapshot = JSON.stringify(dashboard);
     if (force || snapshot !== latestSnapshot) {
-      latestSnapshot = snapshot;
       model = next;
       if (!model.migrations.some(m => m.id === selected)) selected = model.migrations[0]?.id ?? '';
       render();
+      latestSnapshot = snapshot;
+    } else {
+      const previousTime = Date.parse(model.serverTime);
+      const currentTime = Date.parse(next.serverTime);
+      model.serverTime = next.serverTime;
+      const scheduleExpired = (model.groupSchedules ?? []).some(schedule =>
+        schedule.state === 'scheduled' && Date.parse(schedule.scheduledAt) > previousTime &&
+        Date.parse(schedule.scheduledAt) <= currentTime);
+      if (scheduleExpired && allowed('cutover')) renderGroups();
     }
   } catch (failure) {
+    latestSnapshot = '';
     refreshFailures++;
     nextRefreshAfter = Date.now() + Math.min(30000, 1600 * 2 ** Math.min(refreshFailures, 5));
     $('connection').textContent = 'Connexion interrompue · nouvelle tentative automatique';
@@ -301,7 +311,8 @@ function renderDeployments() {
 }
 
 function renderGroups() {
-  $('groups-list').innerHTML = (model.groups ?? []).map(group => {
+  const list = $('groups-list');
+  const markup = (model.groups ?? []).map(group => {
     const members = group.migrationIds.map(id => model.migrations.find(m => m.id === id)).filter(Boolean);
     const schedules = (model.groupSchedules ?? []).filter(schedule => schedule.groupId === group.id).map(schedule => {
       const state = { scheduled: 'Planifiée', cancelled: 'Annulée', missed: 'Manquée', triggered: 'Déclenchée', completed: 'Terminée', failed: 'Échec', partial_failure: 'Résultat partiel' }[schedule.state] ?? schedule.state;
@@ -320,9 +331,24 @@ function renderGroups() {
       '<div>' + members.map(m => '<span class="group-member">' + html(m.name) + '</span>').join('') + '</div>' +
       '<div class="actions"><button type="button" data-schedule-group="' + html(group.id) + '">Planifier une bascule</button><button type="button" data-edit-group="' + html(group.id) + '">Modifier</button></div>' + schedules + '</section>';
   }).join('') || '<p class="empty">Aucun groupe. Créez-en un pour réunir des migrations existantes.</p>';
+  if (latestGroups === markup) return;
+  const focused = list.contains(document.activeElement) ? document.activeElement : null;
+  const action = focused && ['editGroup', 'scheduleGroup', 'cancelSchedule'].find(key => focused.dataset[key]);
+  const id = action && focused.dataset[action];
+  const groupID = focused?.closest('.group-row')?.querySelector('[data-schedule-group]')?.dataset.scheduleGroup;
+  list.innerHTML = markup;
+  if (id) {
+    const selector = action === 'editGroup' ? '[data-edit-group]' :
+      action === 'scheduleGroup' ? '[data-schedule-group]' : '[data-cancel-schedule]';
+    const replacement = [...list.querySelectorAll(selector)].find(button => button.dataset[action] === id);
+    const fallback = action === 'cancelSchedule' && groupID ?
+      [...list.querySelectorAll('[data-schedule-group]')].find(button => button.dataset.scheduleGroup === groupID) : null;
+    (replacement ?? fallback)?.focus({ preventScroll: true });
+  }
   $('groups-list').querySelectorAll('[data-edit-group]').forEach(button => button.addEventListener('click', () => editGroup(button.dataset.editGroup)));
   $('groups-list').querySelectorAll('[data-schedule-group]').forEach(button => button.addEventListener('click', () => scheduleGroup(button.dataset.scheduleGroup)));
   $('groups-list').querySelectorAll('[data-cancel-schedule]').forEach(button => button.addEventListener('click', () => cancelGroupSchedule(button.dataset.cancelSchedule)));
+  latestGroups = markup;
 }
 
 let scheduleReadinessLookup;
@@ -377,6 +403,7 @@ $('schedule-dialog').addEventListener('close', () => {
 function updateScheduleOffsets() {
   const form = $('schedule-form');
   const select = form.elements.offset;
+  const previousOffset = select.value;
   const candidates = parisCandidates(form.elements.localTime.value);
   if (!candidates.length) {
     select.innerHTML = '<option value="">' + (form.elements.localTime.value ? 'Cette heure n’existe pas à Paris' : 'Choisir une date et une heure') + '</option>';
@@ -391,8 +418,9 @@ function updateScheduleOffsets() {
     return '<option value="' + candidate.instant + '">' + label + (candidates.length > 1 ? (candidate.offset === 120 ? ' · heure d’été' : ' · heure d’hiver') : '') + '</option>';
   }).join('');
   select.innerHTML = (candidates.length > 1 ? '<option value="" selected disabled>Choisissez le décalage UTC</option>' : '') + options;
+  if (candidates.some(candidate => String(candidate.instant) === previousOffset)) select.value = previousOffset;
   select.disabled = false;
-  $('schedule-save').disabled = !scheduleReady || scheduleSubmitting || candidates.length > 1;
+  $('schedule-save').disabled = !scheduleReady || scheduleSubmitting || !select.value;
 }
 
 $('schedule-form').elements.localTime.addEventListener('input', updateScheduleOffsets);
@@ -545,7 +573,9 @@ function renderMigrationList() {
       '<th scope="row"><button type="button" class="row-name" aria-pressed="' + selectedRow + '" data-select="' + html(m.id) + '">' +
       html(m.name) + '</button></th><td>' + html(m.source) + '</td><td>' + html(m.target) +
       '<small>' + html(m.storage) + '</small></td><td><span class="pill ' + html(state) + '">' + html(status) +
-      '</span></td><td>' + (last ? html(jobs[last.kind]) + '<small>' + html(date(last.startedAt)) + '</small>' : '—') +
+      '</span>' + (!active && last?.state === 'failed' && status !== 'Échec' ?
+        '<small>Dernière opération en échec</small>' : '') +
+      '</td><td>' + (last ? html(jobs[last.kind]) + '<small>' + html(date(last.startedAt)) + '</small>' : '—') +
       '</td><td>' + (m.nextCopyAt && m.sourceFenced && !m.productionOnTarget ? 'Suspendue' :
         m.nextCopyAt && !m.productionOnTarget ? html(date(m.nextCopyAt)) : '—') + '</td></tr>';
   }).join('');
