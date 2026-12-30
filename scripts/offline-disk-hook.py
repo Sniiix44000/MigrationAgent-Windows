@@ -127,8 +127,9 @@ def validate_mft(agent, base, current, sector, scanned, size, changed_blocks):
         report = run_agent(agent, "mft-diff-offline", "-candidates-only", "-base", str(base),
                            "-current", str(current), "-sector-size", str(sector), timeout=120)
         offsets = report["candidateBlockOffsets"]
-        if (report["provider"] != "ntfs-mft-offline" or report["diskBytes"] != size
-                or report["sectorSize"] != sector or not isinstance(offsets, list)
+        if (report["provider"] != "ntfs-mft-offline"
+                or type(report["diskBytes"]) is not int or report["diskBytes"] != size
+                or type(report["sectorSize"]) is not int or report["sectorSize"] != sector or not isinstance(offsets, list)
                 or type(report["candidateBlockCount"]) is not int
                 or len(offsets) != report["candidateBlockCount"]
                 or any(type(offset) is not int or not 0 <= offset < size

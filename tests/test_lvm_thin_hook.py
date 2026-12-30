@@ -111,6 +111,27 @@ class ThinHookTests(unittest.TestCase):
                     self.assertEqual(result["missedOffsets"], missing)
                     self.assertEqual(result["falsePositiveOffsets"], extra)
 
+    def test_mft_validation_rejects_non_integer_geometry(self):
+        size = hook.IO_SIZE
+        self.pool.device = lambda volume: Path("/dev") / volume["name"]
+        baseline = {"volume": self.source, "blocks": ["before"]}
+        valid = {
+            "provider": "ntfs-mft-offline", "diskBytes": size, "sectorSize": 512,
+            "candidateBlockCount": 1, "candidateBlockOffsets": [0],
+        }
+        for field in ("diskBytes", "sectorSize"):
+            with self.subTest(field=field):
+                report = json.dumps({**valid, field: float(valid[field])})
+                with patch.object(hook, "check_geometry", return_value=size), \
+                     patch.object(hook, "run", side_effect=["512", report]):
+                    result = hook.validate_precopy_mft(
+                        Path("/migrationagent"), self.pool, baseline,
+                        self.target, size, ["after"],
+                    )
+                self.assertEqual(result["status"], "unavailable")
+                self.assertEqual(result["generationSource"], "full_scan")
+                self.assertEqual(result["actualBlocks"], 1)
+
     def rollback_case(self, work, *, target_state="running", target_net=False,
                       source_state="stopped", target_binding="vm-143-disk-2",
                       proof_readonly=True, production=False, corrupt_manifest=False):
