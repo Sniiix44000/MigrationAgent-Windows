@@ -60,3 +60,37 @@ func TestParseAttributeEmptyNonResident(t *testing.T) {
 		})
 	}
 }
+
+func TestParseRecordAllowsZeroNumberOnlyInInactiveSlot(t *testing.T) {
+	const slot = 16
+	data := make([]byte, 1024)
+	copy(data, "FILE")
+	binary.LittleEndian.PutUint16(data[4:6], 48)
+	binary.LittleEndian.PutUint16(data[6:8], 3)
+	binary.LittleEndian.PutUint16(data[20:22], 56)
+	binary.LittleEndian.PutUint32(data[24:28], 64)
+	binary.LittleEndian.PutUint32(data[28:32], uint32(len(data)))
+	binary.LittleEndian.PutUint32(data[56:60], attrEnd)
+	for _, offset := range []int{48, 510, 1022} {
+		binary.LittleEndian.PutUint16(data[offset:offset+2], 1)
+	}
+
+	record, err := parseRecord(data, slot, 512, 1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if record.inUse || record.number != slot {
+		t.Fatalf("incorrect inactive slot identity: %+v", record)
+	}
+
+	binary.LittleEndian.PutUint16(data[22:24], recordFlagInUse)
+	if _, err := parseRecord(data, slot, 512, 1024); err == nil {
+		t.Fatal("accepted a zero record number in an active slot")
+	}
+
+	binary.LittleEndian.PutUint16(data[22:24], 0)
+	binary.LittleEndian.PutUint32(data[44:48], slot+1)
+	if _, err := parseRecord(data, slot, 512, 1024); err == nil {
+		t.Fatal("accepted a nonzero mismatched record number in an inactive slot")
+	}
+}

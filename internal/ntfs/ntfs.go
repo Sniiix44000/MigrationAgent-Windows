@@ -437,11 +437,12 @@ func parseRecord(data []byte, expected uint64, bytesPerSector uint32, clusterCou
 	hardLinks := binary.LittleEndian.Uint16(fixed[18:20])
 	flags := binary.LittleEndian.Uint16(fixed[22:24])
 	baseRef := binary.LittleEndian.Uint64(fixed[32:40])
+	inUse := flags&recordFlagInUse != 0
 	recordNumber := uint64(binary.LittleEndian.Uint32(fixed[44:48]))
-	if recordNumber != expected {
+	// mkntfs can leave this field zero in initialized, inactive slots.
+	if recordNumber != expected && (inUse || recordNumber != 0) {
 		return nil, fmt.Errorf("record number %d does not match expected %d", recordNumber, expected)
 	}
-	inUse := flags&recordFlagInUse != 0
 	attrs := make([]Attribute, 0, 8)
 	offset := firstAttr
 	for {
@@ -471,7 +472,7 @@ func parseRecord(data []byte, expected uint64, bytesPerSector uint32, clusterCou
 	}
 	hash := sha256.Sum256(fixed)
 	return &parsedRecord{
-		number:    recordNumber,
+		number:    expected,
 		sequence:  sequence,
 		hardLinks: hardLinks,
 		directory: flags&recordFlagDir != 0,
