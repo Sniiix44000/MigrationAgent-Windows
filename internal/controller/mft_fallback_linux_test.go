@@ -29,6 +29,7 @@ func TestOfflinePrecopyKeepsFullScanOnMFTMatchOrFailure(t *testing.T) {
 	testOfflineMFTPrecopy(t, []mftPrecopyCase{
 		{name: "identical-images", image: "base", status: "matched"},
 		{name: "resident-overwrite", image: "resident-overwrite", status: "matched", actual: 1, candidates: 1},
+		{name: "corrupt-mft-record", image: "corrupt-mft", status: "unavailable", actual: 1},
 		{name: "candidate-command-failed", image: "partition-gap", status: "unavailable", actual: 1, failMFT: true},
 	})
 }

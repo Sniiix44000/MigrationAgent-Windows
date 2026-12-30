@@ -38,6 +38,17 @@ def resident_pair(base, volume_image):
     changed_copy(base, Path("resident-overwrite.raw"), PARTITION_STARTS[0] + offset, b"M")
 
 
+def corrupt_mft_pair(base, volume_image):
+    with volume_image.open("rb") as stream:
+        boot = stream.read(512)
+        cluster_size = int.from_bytes(boot[11:13], "little") * boot[13]
+        mft_offset = int.from_bytes(boot[48:56], "little") * cluster_size
+        stream.seek(mft_offset)
+        if stream.read(4) != b"FILE":
+            raise ValueError("expected an MFT file record")
+    changed_copy(base, Path("corrupt-mft.raw"), PARTITION_STARTS[0] + mft_offset, b"BAD!")
+
+
 def main():
     first, second = Path("first.ntfs"), Path("second.ntfs")
     volume(first, PARTITION_STARTS[0], 4096)
@@ -66,6 +77,7 @@ def main():
                 shutil.copyfileobj(partition, stream)
 
     resident_pair(base, first)
+    corrupt_mft_pair(base, first)
 
     for name, image, start in streams:
         content = image.read_bytes()

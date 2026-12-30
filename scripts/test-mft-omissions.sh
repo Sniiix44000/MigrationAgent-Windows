@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Run the three controller MFT omission cases and retain Go's JSON log.
+set -euo pipefail
+
+if (( $# != 1 )); then
+    printf 'Usage: %s <absolute-path-to-json-log>\n' "$0" >&2
+    exit 2
+fi
+log=$1
+if [[ $log != /* ]]; then
+    log="$PWD/$log"
+fi
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+for tool in go jq mkntfs ntfscp sfdisk cmp; do
+    command -v "$tool" >/dev/null || { printf 'Missing dependency: %s\n' "$tool" >&2; exit 1; }
+done
+test -x /usr/bin/python3
+go test -json -count=1 -short=false ./internal/controller \
+  -run '^TestOfflinePrecopyFallsBackOnMFTOmissions$' | tee "$log"
+jq -se '
+  [ .[] | select(.Action == "pass" and .Test != null) | .Test ] as $passed
+  | [
+      "TestOfflinePrecopyFallsBackOnMFTOmissions",
+      "TestOfflinePrecopyFallsBackOnMFTOmissions/named-stream",
+      "TestOfflinePrecopyFallsBackOnMFTOmissions/nonresident-64k",
+      "TestOfflinePrecopyFallsBackOnMFTOmissions/partition-gap"
+    ] - $passed == []
+' "$log"
