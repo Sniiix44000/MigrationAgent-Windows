@@ -64,6 +64,9 @@ def block_manifest(device, size):
 
 
 def validate_precopy_mft(agent, pool, baseline, current, size, hashes):
+    block_count = (size + IO_SIZE - 1) // IO_SIZE
+    require(len(baseline["blocks"]) == len(hashes) == block_count,
+            "MFT validation requires complete disk manifests")
     actual = {index * IO_SIZE for index, (before, after) in enumerate(zip(baseline["blocks"], hashes))
               if before != after}
     result = {"mode": "validation", "generationSource": "full_scan", "actualBlocks": len(actual)}

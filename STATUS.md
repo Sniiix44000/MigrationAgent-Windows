@@ -34,9 +34,11 @@
 
 - **Géométrie des rapports MFT.** Les hooks RAW et LVM-thin exigent aussi des entiers JSON pour la taille du disque et des secteurs. Le test LVM-thin injecte séparément les deux valeurs au format décimal et vérifie le verdict `unavailable` avec conservation du résultat `full_scan`. Les 27 tests Python des hooks et les cinq cas du contrôleur RAW passent localement. Aucun essai sur le banc. CBT ETW désactivé.
 
-## Migration sur F-SSD02
-
 - **Concordance MFT sur un delta non vide.** Une modification d’un octet dans le flux résident d’une image GPT/NTFS synthétique donne un bloc modifié au scan intégral et un candidat MFT au même offset. La précopie RAW rapporte `matched`, sans omission ni faux positif, publie la génération issue de `full_scan` et reconstruit une image identique à la finale selon `cmp`. Les six cas de précopie MFT passent sous Linux avec `go test ./... -count=1` et `go vet ./...`. Aucun essai sur le banc. CBT ETW désactivé.
+
+- **Dernier bloc partiel en validation MFT LVM-thin.** Le hook exige que les deux manifestes couvrent la taille complète du disque avant de comparer les candidats. Un test hors ligne avec périphériques simulés vérifie qu’un dernier bloc de 4 Kio modifié reste compté comme omission MFT et que le verdict indique `mismatch` et `full_scan`. Un manifeste tronqué est rejeté avant le lancement de l’agent. Les 28 tests Python des hooks passent sous Linux. Aucun essai sur le banc. CBT ETW désactivé.
+
+## Migration sur F-SSD02
 
 - **Pilote SQLite (30 décembre 2026).** Une bascule isolée de la source 128 vers la cible 127 sur F-SSD02 a réussi avec le CBT ETW désactivé. Coupure mesurée entre les confirmations du dernier commit sur la source et du premier sur la cible : **125,198 s**, pour un budget de 300 s. La vérification avant démarrage a pris **23,177 s**. La transaction cible a confirmé la présence de la ligne source. Après une réponse perdue de l’agent invité avant clôture de la source, le même job a repris avec un nouvel identifiant de transaction, en conservant la précopie et la répétition déjà validées. La source et la VM de répétition 129 sont arrêtées, la cible tourne sans interface réseau et l’instantané de preuve est conservé. [Mesure](../MigrationSQLitePilot-CnTRJNxn/resume.log) · [Contrôleur](../MigrationSQLitePilot-CnTRJNxn/dashboard.json) · [État final](../MigrationSQLitePilot-CnTRJNxn/final-state.log)
 - Précopie LVM-thin intégrée au contrôleur. Bascule SQLite réussie en 167 102 ms avec vérification avant démarrage. Comparaison intégrale indépendante réussie. [Preuves](../MigrationSystemBank-6gjkYVLJ/thin-refresh-dashboard.json) · [Comparaison](../MigrationSystemBank-6gjkYVLJ/thin-refresh-proof-summary.log)

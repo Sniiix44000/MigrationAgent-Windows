@@ -132,6 +132,37 @@ class ThinHookTests(unittest.TestCase):
                 self.assertEqual(result["generationSource"], "full_scan")
                 self.assertEqual(result["actualBlocks"], 1)
 
+    def test_mft_validation_counts_changed_partial_final_block(self):
+        sector = 4096
+        block = hook.IO_SIZE
+        size = block + sector
+        self.pool.device = lambda volume: Path("/dev") / volume["name"]
+        baseline = {"volume": self.source, "blocks": ["same", "before"]}
+        report = json.dumps({
+            "provider": "ntfs-mft-offline", "diskBytes": size, "sectorSize": sector,
+            "candidateBlockCount": 0, "candidateBlockOffsets": [],
+        })
+        with patch.object(hook, "check_geometry", return_value=size), \
+             patch.object(hook, "run", side_effect=[str(sector), report]) as command:
+            result = hook.validate_precopy_mft(
+                Path("/migrationagent"), self.pool, baseline,
+                self.target, size, ["same", "after"],
+            )
+            self.assertEqual(command.call_args.args[-2:], ("-sector-size", "4096"))
+        self.assertEqual(result["status"], "mismatch")
+        self.assertEqual(result["generationSource"], "full_scan")
+        self.assertEqual(result["actualBlocks"], 1)
+        self.assertEqual(result["missedBlocks"], 1)
+        self.assertEqual(result["missedOffsets"], [block])
+
+        with patch.object(hook, "run") as command, \
+             self.assertRaisesRegex(ValueError, "complete disk manifests"):
+            hook.validate_precopy_mft(
+                Path("/migrationagent"), self.pool, baseline,
+                self.target, size, ["same"],
+            )
+        command.assert_not_called()
+
     def rollback_case(self, work, *, target_state="running", target_net=False,
                       source_state="stopped", target_binding="vm-143-disk-2",
                       proof_readonly=True, production=False, corrupt_manifest=False):
