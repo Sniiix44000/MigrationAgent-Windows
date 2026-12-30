@@ -22,6 +22,7 @@ func TestOfflinePrecopyFallsBackOnMFTOmissions(t *testing.T) {
 		{name: "named-stream", image: "named-stream", status: "mismatch", actual: 3, missed: 3},
 		{name: "nonresident-64k", image: "nonresident-64k", status: "mismatch", actual: 3, missed: 3},
 		{name: "partition-gap", image: "partition-gap", status: "mismatch", actual: 1, missed: 1},
+		{name: "resident-and-gap", image: "resident-and-gap", status: "mismatch", actual: 2, candidates: 1, missed: 1},
 	})
 }
 

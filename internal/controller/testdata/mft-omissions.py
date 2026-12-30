@@ -8,6 +8,8 @@ MIB = 1024**2
 VOLUME_SIZE = 64 * MIB
 PARTITION_STARTS = (1 * MIB, 66 * MIB)
 DATA = b"A" * (4 * MIB)
+GAP_OFFSET = 65 * MIB + 64
+GAP_DATA = b"outside NTFS"
 RESIDENT_DATA = b"migration-mft-resident-before"
 
 
@@ -35,7 +37,9 @@ def resident_pair(base, volume_image):
     if content.find(RESIDENT_DATA, offset + 1) != -1:
         raise ValueError("resident payload is ambiguous")
     # Change one byte in the resident stream without reallocating its record.
-    changed_copy(base, Path("resident-overwrite.raw"), PARTITION_STARTS[0] + offset, b"M")
+    resident = Path("resident-overwrite.raw")
+    changed_copy(base, resident, PARTITION_STARTS[0] + offset, b"M")
+    changed_copy(resident, Path("resident-and-gap.raw"), GAP_OFFSET, GAP_DATA)
 
 
 def corrupt_mft_pair(base, volume_image):
@@ -90,7 +94,7 @@ def main():
         if aligned + 3 * MIB > offset + len(DATA):
             raise ValueError(f"{name}: overwrite does not fit in the payload")
         changed_copy(base, Path(f"{name}.raw"), start + aligned, b"B" * (3 * MIB))
-    changed_copy(base, Path("partition-gap.raw"), 65 * MIB + 64, b"outside NTFS")
+    changed_copy(base, Path("partition-gap.raw"), GAP_OFFSET, GAP_DATA)
 
 
 if __name__ == "__main__":

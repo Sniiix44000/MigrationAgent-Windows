@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run the three controller MFT omission cases and retain Go's JSON log.
+# Run the controller MFT omission cases and retain Go's JSON log.
 set -euo pipefail
 
 if (( $# != 1 )); then
@@ -23,6 +23,7 @@ jq -se '
       "TestOfflinePrecopyFallsBackOnMFTOmissions",
       "TestOfflinePrecopyFallsBackOnMFTOmissions/named-stream",
       "TestOfflinePrecopyFallsBackOnMFTOmissions/nonresident-64k",
-      "TestOfflinePrecopyFallsBackOnMFTOmissions/partition-gap"
+      "TestOfflinePrecopyFallsBackOnMFTOmissions/partition-gap",
+      "TestOfflinePrecopyFallsBackOnMFTOmissions/resident-and-gap"
     ] - $passed == []
 ' "$log"
