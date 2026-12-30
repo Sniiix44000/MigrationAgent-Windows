@@ -1,0 +1,11 @@
+# Defaults for trusted MigrationAgent-Windows checkouts.
+# Use a higher reasoning effort for critical storage/replication work.
+model_reasoning_effort = "medium"
+project_doc_max_bytes = 8192
+tool_output_token_limit = 6000
+
+[agents]
+max_concurrent_threads_per_session = 2
+
+[skills]
+max_context_tokens = 2000
