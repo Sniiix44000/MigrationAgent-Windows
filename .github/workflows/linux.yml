@@ -1,0 +1,40 @@
+name: Linux
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  mft-regression:
+    name: MFT fallback regression
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Install offline NTFS test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ntfs-3g fdisk python3 diffutils jq
+          test -x /usr/bin/python3
+          for tool in mkntfs ntfscp sfdisk cmp jq; do
+            command -v "$tool"
+          done
+      - name: Run and verify all three MFT omission cases
+        shell: bash
+        run: |
+          set -o pipefail
+          go test -json -count=1 -short=false ./internal/controller \
+            -run '^TestOfflinePrecopyFallsBackOnMFTOmissions$' | tee mft-test.json
+          jq -se '
+            [ .[] | select(.Action == "pass" and .Test != null) | .Test ] as $passed
+            | [
+                "TestOfflinePrecopyFallsBackOnMFTOmissions",
+                "TestOfflinePrecopyFallsBackOnMFTOmissions/named-stream",
+                "TestOfflinePrecopyFallsBackOnMFTOmissions/nonresident-64k",
+                "TestOfflinePrecopyFallsBackOnMFTOmissions/partition-gap"
+              ] - $passed == []
+          ' mft-test.json
